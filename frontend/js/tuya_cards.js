@@ -2,7 +2,123 @@
 
 let discoveredDevicesCache = [];
 
+// Pet feeder meal plan: day-of-week bits, shown Monday first. Assumed bit0 = Sunday (0x7F = every day).
+const MEAL_DAYS = [["Mon", 1], ["Tue", 2], ["Wed", 3], ["Thu", 4], ["Fri", 5], ["Sat", 6], ["Sun", 0]];
+const MEAL_ALL_DAYS = 0x7F;
+let mealEdit = { id: null, entries: [] };
+
+function mealDaysLabel(mask) {
+  if ((mask & MEAL_ALL_DAYS) === MEAL_ALL_DAYS) return "Every day";
+  return MEAL_DAYS.filter(([, bit]) => mask & (1 << bit)).map(([name]) => name).join(" ") || "No days";
+}
+
+function mealTimeText(m) {
+  return `${String(m.hour).padStart(2, "0")}:${String(m.minute).padStart(2, "0")}`;
+}
+
+function mealPlanHtml(dev) {
+  if (dev.meal_plan === undefined) return "";
+  const meals = dev.meal_plan;
+  const rows = meals === null
+    ? `<div style="padding: 4px 0; border-top: 1px solid var(--border-color); color: var(--text-muted);">Schedule could not be read</div>`
+    : meals.length
+      ? meals.map(m => `<div style="display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-top: 1px solid var(--border-color); ${m.enabled ? "" : "opacity: 0.45;"}"><span><strong>${mealTimeText(m)}</strong> &bull; ${mealDaysLabel(m.days)}</span><span>${m.portions} portion${m.portions === 1 ? "" : "s"}${m.enabled ? "" : " (off)"}</span></div>`).join("")
+      : `<div style="padding: 4px 0; border-top: 1px solid var(--border-color); color: var(--text-muted);">No scheduled feedings</div>`;
+  return `
+    <div style="font-size: 12px; margin-top: 12px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+        <span style="color: var(--text-muted); text-transform: uppercase; font-size: 11px;">Scheduled feedings</span>
+        ${meals === null ? "" : `<button class="action-btn btn-edit-meals" data-id="${dev.id}" style="padding: 4px 10px; font-size: 12px;">✏️ Edit</button>`}
+      </div>
+      <div style="max-height: 120px; overflow-y: auto;">${rows}</div>
+    </div>`;
+}
+
+function openMealPlanEditor(devId) {
+  const dev = (state.devices || []).find(d => d.id === devId);
+  if (!dev || !Array.isArray(dev.meal_plan)) return;
+  mealEdit = { id: devId, entries: dev.meal_plan.map(m => ({ ...m })) };
+  renderMealPlanEditor();
+  document.getElementById("modal-meal-plan").style.display = "flex";
+}
+
+function closeMealPlanEditor() {
+  document.getElementById("modal-meal-plan").style.display = "none";
+  mealEdit = { id: null, entries: [] };
+}
+
+function renderMealPlanEditor() {
+  const dev = (state.devices || []).find(d => d.id === mealEdit.id);
+  document.getElementById("meal-plan-title").textContent = `🐾 ${dev ? dev.name : "Feeder"} schedule`;
+  const list = document.getElementById("meal-plan-list");
+  list.innerHTML = mealEdit.entries.length ? mealEdit.entries.map((m, i) => `
+    <div style="border: 1px solid var(--border-color); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px;">
+      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+        <input type="time" class="form-input meal-time" data-i="${i}" value="${mealTimeText(m)}" style="width: 120px;">
+        <input type="number" class="form-input meal-portions" data-i="${i}" min="1" max="50" value="${m.portions}" style="width: 72px;"> <span style="font-size: 12px;">portions</span>
+        <label style="font-size: 12px; margin-left: auto;"><input type="checkbox" class="meal-enabled" data-i="${i}" ${m.enabled ? "checked" : ""}> On</label>
+        <button class="action-btn meal-delete" data-i="${i}" style="padding: 4px 10px;">🗑</button>
+      </div>
+      <div style="display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;">
+        ${MEAL_DAYS.map(([name, bit]) => `<button class="action-btn meal-day" data-i="${i}" data-bit="${bit}" style="padding: 4px 8px; font-size: 12px; ${m.days & (1 << bit) ? "background: linear-gradient(135deg, #a855f7, #7e22ce);" : "opacity: 0.55;"}">${name}</button>`).join("")}
+      </div>
+    </div>`).join("") : `<div style="color: var(--text-muted); padding: 12px 0;">No scheduled feedings</div>`;
+
+  list.querySelectorAll(".meal-time").forEach(el => el.onchange = () => {
+    const [h, mi] = (el.value || "00:00").split(":").map(Number);
+    Object.assign(mealEdit.entries[+el.dataset.i], { hour: h, minute: mi });
+  });
+  list.querySelectorAll(".meal-portions").forEach(el => el.onchange = () => {
+    mealEdit.entries[+el.dataset.i].portions = Math.max(1, Math.min(50, parseInt(el.value, 10) || 1));
+    el.value = mealEdit.entries[+el.dataset.i].portions;
+  });
+  list.querySelectorAll(".meal-enabled").forEach(el => el.onchange = () => { mealEdit.entries[+el.dataset.i].enabled = el.checked; });
+  list.querySelectorAll(".meal-day").forEach(el => el.onclick = () => {
+    mealEdit.entries[+el.dataset.i].days ^= (1 << +el.dataset.bit);
+    renderMealPlanEditor();
+  });
+  list.querySelectorAll(".meal-delete").forEach(el => el.onclick = () => {
+    mealEdit.entries.splice(+el.dataset.i, 1);
+    renderMealPlanEditor();
+  });
+}
+
+async function saveMealPlan() {
+  const btn = document.getElementById("btn-meal-plan-save");
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+  try {
+    const res = await fetch(`/api/devices/${mealEdit.id}/meal_plan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entries: mealEdit.entries })
+    });
+    if (res.ok) {
+      showToast("🍖 Feeding schedule saved");
+      closeMealPlanEditor();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.detail || "Failed to save the feeding schedule", 4000);
+    }
+  } catch (e) {
+    showToast("Error communicating with Pet Feeder", 3000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save schedule";
+  }
+}
+
+function initMealPlanModal() {
+  document.getElementById("btn-meal-plan-close")?.addEventListener("click", closeMealPlanEditor);
+  document.getElementById("btn-meal-plan-add")?.addEventListener("click", () => {
+    mealEdit.entries.push({ days: MEAL_ALL_DAYS, hour: 12, minute: 0, portions: 1, enabled: true });
+    renderMealPlanEditor();
+  });
+  document.getElementById("btn-meal-plan-save")?.addEventListener("click", saveMealPlan);
+}
+
 function initTuyaCards() {
+  initMealPlanModal();
   const scanBtn = document.getElementById("btn-scan-devices");
   const modalScan = document.getElementById("modal-scan-results");
   const btnCloseScan = document.getElementById("btn-close-scan-modal");
@@ -349,6 +465,9 @@ function bindDeviceControls(devices) {
     btnFeed.forEach(btn => {
       btn.onclick = () => triggerPetFeed(dev.id);
     });
+    document.querySelectorAll(`.btn-edit-meals[data-id="${dev.id}"]`).forEach(btn => {
+      btn.onclick = () => openMealPlanEditor(dev.id);
+    });
   });
 }
 
@@ -647,6 +766,7 @@ function createDeviceCardHtml(dev) {
             </div>
             <div style="max-height: 120px; overflow-y: auto;">${recordsHtml}</div>
           </div>
+          ${mealPlanHtml(dev)}
 
           <div style="display: flex; gap: 10px; margin-top: 14px;">
             <button class="action-btn btn-feed-pet" data-id="${dev.id}" style="flex: 1; justify-content: center; background: linear-gradient(135deg, #a855f7, #7e22ce); font-size: 15px;">

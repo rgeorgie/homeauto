@@ -373,6 +373,12 @@ function floorplanBaseItemEl(pt, pos) {
     el.textContent = "📷";
     return el;
   }
+  if (kind === "pet_feeder") {
+    // A feeder has no on/off state: show online / offline only
+    el.className = `floorplan-device ${dev.online ? "on" : "offline"}`;
+    el.textContent = floorplanDeviceLabel(dev);
+    return el;
+  }
   if (pt.isStrip) {
     el.className = `floorplan-device ${pt.isOn ? "on" : (dev.online ? "off" : "offline")}`;
     el.textContent = PLAN_STRIP_ICON;
@@ -672,7 +678,7 @@ function floorplanDeviceLabel(dev) {
       ? ` → ${parseFloat(dev.target_temperature).toFixed(1)}°C` : "";
     return `${dev.name} · ${parseFloat(dev.current_temperature).toFixed(1)}°C${heat}`;
   }
-  if (dev.type === "sensor" || dev.type === "climate" || dev.type === "camera") return dev.name;
+  if (dev.type === "sensor" || dev.type === "climate" || dev.type === "camera" || deviceKind(dev) === "pet_feeder") return dev.name;
   if (dev.power_w !== undefined && dev.power_w !== null) {
     return `${dev.name} · ${dev.is_on ? "ON" : "OFF"} · ${formatWatts(dev.power_w)}`;
   }

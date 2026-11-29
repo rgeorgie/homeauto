@@ -305,6 +305,50 @@ def extract_tuya_climate_data(dps: Dict[str, Any], dev_type: str = "climate") ->
     }
 
 
+def decode_meal_plan(value: Any) -> Optional[List[Dict[str, Any]]]:
+    """
+    Decodes a pet feeder's `meal_plan` (base64 raw, 5 bytes per meal): [days bitmask, hour, minute, portions, enabled].
+    The day bitmask is assumed to be bit 0 = Sunday ... bit 6 = Saturday (0x7F = every day); the only plan seen so far
+    uses 0x7F. Returns None when it can't be read.
+    """
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except Exception:
+        return None
+    if len(raw) % 5:
+        return None
+    return [{"days": raw[i], "hour": raw[i + 1], "minute": raw[i + 2], "portions": raw[i + 3], "enabled": bool(raw[i + 4])}
+            for i in range(0, len(raw), 5)]
+
+
+def normalize_meal_plan(entries: Any) -> List[Dict[str, Any]]:
+    """Validates meals sent by the UI and returns them sorted by time. Raises ValueError on bad input."""
+    if not isinstance(entries, list):
+        raise ValueError("entries must be a list")
+    plan = []
+    for e in entries:
+        try:
+            meal = {"days": int(e["days"]) & 0x7F, "hour": int(e["hour"]), "minute": int(e["minute"]),
+                    "portions": int(e["portions"]), "enabled": bool(e.get("enabled", True))}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ValueError("each meal needs days, hour, minute and portions")
+        if not (0 <= meal["hour"] <= 23 and 0 <= meal["minute"] <= 59):
+            raise ValueError("time must be between 00:00 and 23:59")
+        if not 1 <= meal["portions"] <= 50:
+            raise ValueError("portions must be between 1 and 50")
+        if meal["days"] == 0:
+            raise ValueError("each meal needs at least one day")
+        plan.append(meal)
+    return sorted(plan, key=lambda m: (m["hour"], m["minute"]))
+
+
+def encode_meal_plan(plan: List[Dict[str, Any]]) -> str:
+    raw = bytearray()
+    for m in plan:
+        raw += bytes([m["days"], m["hour"], m["minute"], m["portions"], 1 if m["enabled"] else 0])
+    return base64.b64encode(bytes(raw)).decode()
+
+
 BATTERY_STATE_LABELS = {"low": "Low", "middle": "Medium", "high": "High"}
 MAX_SWITCH_CHANNELS = 8
 
@@ -1057,6 +1101,9 @@ class TuyaManager:
                 state["mode"] = codes["mode"]
             if isinstance(codes.get("windspeed"), str):
                 state["fan_speed"] = codes["windspeed"]
+        # Pet feeder: scheduled meals (None when the feeder has no readable meal_plan)
+        if isinstance(codes.get("meal_plan"), str):
+            state["meal_plan"] = decode_meal_plan(codes["meal_plan"])
         # Radiator valve: is it actually heating right now? (None = unknown, the UI falls back to the power switch)
         work_state = codes.get("work_state")
         state["is_heating"] = (is_on and str(work_state).lower() in ("heating", "heat", "opened", "open")) if isinstance(work_state, str) else None
@@ -1628,6 +1675,33 @@ class TuyaManager:
             self._feed_log.setdefault(dev_id, []).append((now.timestamp(), portions))
             self._feeding_fetched_at.pop(dev_id, None)  # re-read the cloud log on the next poll
             self._update_feeding_state(dev_id, self._today_records_from_log(dev_id))
+        return success
+
+    async def set_meal_plan(self, dev_id: str, entries: Any) -> bool:
+        """Replaces a pet feeder's scheduled meals (sent through the Tuya Cloud). Raises ValueError on invalid meals."""
+        plan = normalize_meal_plan(entries)
+        if not self.cloud_api:
+            return False
+        value = encode_meal_plan(plan)
+
+        def _send():
+            try:
+                res = self.cloud_api.post(f"/v1.0/devices/{dev_id}/commands", {"commands": [{"code": "meal_plan", "value": value}]})
+                if not (res and res.get("success")):
+                    logger.error(f"Cloud meal_plan command for {dev_id} failed: {res}")
+                    return False
+                return True
+            except Exception as e:
+                logger.error(f"Error sending meal plan to {dev_id}: {e}")
+                return False
+
+        success = await asyncio.get_event_loop().run_in_executor(None, _send)
+        if success and dev_id in self.device_states:
+            st = self.device_states[dev_id]
+            st["meal_plan"] = plan
+            st["online"] = True
+            if isinstance(st.get("cloud_codes"), dict):
+                st["cloud_codes"]["meal_plan"] = value
         return success
 
     # ----- Pet feeder: today's feeding records -----

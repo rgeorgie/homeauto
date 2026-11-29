@@ -251,6 +251,20 @@ async def feed_pet_endpoint(device_id: str, payload: Dict[str, int] = Body(defau
     })
     return {"status": "ok", "device_id": device_id, "portions": portions}
 
+@app.post("/api/devices/{device_id}/meal_plan")
+async def set_meal_plan_endpoint(device_id: str, payload: Dict[str, Any] = Body(...)):
+    try:
+        success = await tuya_mgr.set_meal_plan(device_id, payload.get("entries"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to save the feeding schedule (Tuya Cloud required)")
+    await ws_manager.broadcast({
+        "type": "state_update",
+        "data": { "devices": await tuya_mgr.get_all_states() }
+    })
+    return {"status": "ok", "device_id": device_id}
+
 async def _camera_sources(device_id: str) -> List[str]:
     if not camera_stream.ffmpeg_available():
         raise HTTPException(status_code=503, detail="ffmpeg is not installed (sudo apt install ffmpeg)")
