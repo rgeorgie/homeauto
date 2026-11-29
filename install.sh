@@ -341,6 +341,50 @@ EOF
   setup_zram_swap
 }
 
+# Minimal installs (Ubuntu Server, Raspberry Pi OS Lite, ...) have graphical.target but no X server or
+# display manager, so Chromium has nothing to draw on and the kiosk service restart-loops with a blank screen.
+# Install a bare X11 + openbox session with LightDM autologin when no display manager is present.
+setup_minimal_display_session() {
+  # Already has a display manager (full desktop image) -> nothing to do
+  if [ -e /etc/systemd/system/display-manager.service ] \
+     || systemctl is-enabled display-manager.service >/dev/null 2>&1; then
+    return 0
+  fi
+
+  # No display hardware (LXC / headless VM) -> a kiosk session is pointless
+  if ! ls /sys/class/drm/card*-* >/dev/null 2>&1; then
+    echo "==> No display output detected; skipping X11 kiosk session setup."
+    return 0
+  fi
+
+  if [ "$EUID" -eq 0 ]; then
+    echo "WARNING: running as root; skipping LightDM autologin setup (re-run as a normal user to enable it)."
+    return 0
+  fi
+
+  echo "==> Minimal system detected (no display manager). Installing X11 + openbox + LightDM autologin..."
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    xorg openbox lightdm x11-xserver-utils xdotool unclutter || {
+    echo "WARNING: failed to install the X11 session packages; the kiosk will have no display."
+    return 0
+  }
+
+  $SUDO mkdir -p /etc/lightdm/lightdm.conf.d
+  $SUDO tee /etc/lightdm/lightdm.conf.d/50-homeauto-kiosk.conf >/dev/null <<EOF
+[Seat:*]
+autologin-user=${USER_NAME}
+autologin-user-timeout=0
+autologin-session=openbox
+user-session=openbox
+EOF
+
+  $SUDO systemctl set-default graphical.target
+  $SUDO systemctl enable lightdm.service
+  # Start now so the kiosk service (which retries every few seconds) picks up the display without a reboot
+  $SUDO systemctl start --no-block lightdm.service || true
+  echo "==> X11 kiosk session configured (autologin as ${USER_NAME}). Reboot if the screen stays blank."
+}
+
 # Scenario Implementations
 
 run_scenario_server_only() {
@@ -426,6 +470,7 @@ run_scenario_kiosk_only() {
   fi
 
   setup_pi_agent_service
+  setup_minimal_display_session
   setup_kiosk_service "$server_url"
 
   echo ""
@@ -475,6 +520,7 @@ run_scenario_all_in_one() {
   setup_port80_permissions
   setup_python_venv
   setup_server_service
+  setup_minimal_display_session
   setup_kiosk_service ""
 
   if [ "$EUID" -ne 0 ]; then
