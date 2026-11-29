@@ -332,6 +332,10 @@ Persistent=false
 WantedBy=timers.target
 EOF
 
+    # The systemd user service launches the kiosk; a second launch from the XDG autostart entry would
+    # collide with it (Chromium hands off to the running instance and exits), so drop the autostart entry.
+    rm -f "$HOME/.config/autostart/homeauto-kiosk.desktop"
+
     systemctl --user daemon-reload
     systemctl --user enable --now homeauto-kiosk.service 2>/dev/null || true
     systemctl --user enable --now homeauto-kiosk-restart.timer 2>/dev/null || true
@@ -345,9 +349,12 @@ EOF
 # display manager, so Chromium has nothing to draw on and the kiosk service restart-loops with a blank screen.
 # Install a bare X11 + openbox session with LightDM autologin when no display manager is present.
 setup_minimal_display_session() {
-  # Already has a display manager (full desktop image) -> nothing to do
-  if [ -e /etc/systemd/system/display-manager.service ] \
-     || systemctl is-enabled display-manager.service >/dev/null 2>&1; then
+  # Full desktop image: a display manager AND a usable X server/session exist -> nothing to do.
+  # (A bare display-manager unit isn't enough: lightdm alone, without Xorg/greeter/session, can't show anything.)
+  if { [ -e /etc/systemd/system/display-manager.service ] \
+       || systemctl is-enabled display-manager.service >/dev/null 2>&1; } \
+     && { command -v Xorg >/dev/null 2>&1 || command -v labwc >/dev/null 2>&1 || command -v wayfire >/dev/null 2>&1; } \
+     && [ -n "$(ls /usr/share/xsessions /usr/share/wayland-sessions 2>/dev/null)" ]; then
     return 0
   fi
 
@@ -364,7 +371,7 @@ setup_minimal_display_session() {
 
   echo "==> Minimal system detected (no display manager). Installing X11 + openbox + LightDM autologin..."
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    xorg openbox lightdm x11-xserver-utils xdotool unclutter || {
+    xorg openbox lightdm lightdm-gtk-greeter x11-xserver-utils xdotool unclutter xdg-utils || {
     echo "WARNING: failed to install the X11 session packages; the kiosk will have no display."
     return 0
   }

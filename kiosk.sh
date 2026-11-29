@@ -95,6 +95,11 @@ if command -v unclutter >/dev/null 2>&1; then
   unclutter -idle 0.5 -root &
 fi
 
+# Kill any leftover Chromium from a previous run or the XDG autostart entry. A running instance (snap Chromium
+# lives in its own scope, so systemd can't stop it) would make a new launch hand off to it and exit immediately,
+# which sends this service into a restart loop that flickers the screen.
+pkill -u "$(id -u)" -x 'chrome|chromium|chromium-browser' 2>/dev/null && sleep 1 || true
+
 # Launch Chromium in Fullscreen Touch Kiosk Mode
 echo "Launching Chromium Touch Kiosk..."
 exec $CHROMIUM_BIN \
