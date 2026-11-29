@@ -188,7 +188,8 @@ function applyStateUpdate(data) {
     state.bluetooth = data.bluetooth;
     renderBluetoothStatus(state.bluetooth);
   }
-  if (data.kodi) {
+  // With a Pi agent, Kodi runs on the Pi and its state comes from there (see kodi.js)
+  if (data.kodi && !btUsesAgent()) {
     state.kodi = data.kodi;
     renderKodiStatus(state.kodi);
   }

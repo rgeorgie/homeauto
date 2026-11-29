@@ -21,12 +21,16 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response
 
 from backend import pi_control
 from backend.bt_audio_manager import BluetoothAudioManager
-from backend.config import BluetoothAudioConfig
+from backend.config import BluetoothAudioConfig, KodiConfig
+from backend.kodi_manager import KodiManager
 
 logger = logging.getLogger("HomeAuto.PiAgent")
 
 PORT = int(os.environ.get("HOMEAUTO_AGENT_PORT", "8765"))
 CONFIG_PATH = Path(os.environ.get("HOMEAUTO_AGENT_CONFIG", Path(__file__).resolve().parent.parent / "pi_agent.json"))
+# Written by install.sh when Kodi is installed on this kiosk (host/port/user/password of Kodi's own web server)
+KODI_CONFIG_PATH = Path(os.environ.get("HOMEAUTO_AGENT_KODI_CONFIG", Path(__file__).resolve().parent.parent / "pi_agent_kodi.json"))
+KODI_MISSING = "Kodi is not installed on this kiosk. Re-run ./install.sh --kiosk and answer yes to the Kodi question"
 
 
 def _load_config() -> BluetoothAudioConfig:
@@ -50,7 +54,18 @@ def _ensure_supervisor():
         bt_mgr.start_background_service()
 
 
+def _load_kodi_config() -> KodiConfig:
+    try:
+        return KodiConfig(**{**json.loads(KODI_CONFIG_PATH.read_text()), "enabled": True})
+    except FileNotFoundError:
+        return KodiConfig(enabled=False)
+    except Exception as e:
+        logger.warning(f"Ignoring unreadable {KODI_CONFIG_PATH}: {e}")
+        return KodiConfig(enabled=False)
+
+
 bt_mgr = BluetoothAudioManager(_load_config())
+kodi_mgr = KodiManager(_load_kodi_config())
 
 
 @asynccontextmanager
@@ -123,6 +138,56 @@ async def test_bluetooth_sound():
         await bt_mgr.switch_to_bluetooth_sink(bt_mgr.config.target_mac)
     res = await bt_mgr.play_test_tone()
     return {"status": "ok" if res.get("success") else "failed", **res}
+
+
+# ----- Kodi on this kiosk (same endpoints as the server's /api/kodi/*) -----
+
+def _kodi_result(success: bool):
+    if success:
+        return {"status": "ok"}
+    return {"status": "failed", "error": kodi_mgr.last_error or "Kodi did not respond (is anything playing / is Kodi running?)"}
+
+
+def _require_kodi():
+    if not kodi_mgr.config.enabled:
+        raise HTTPException(status_code=503, detail=KODI_MISSING)
+
+
+@app.get("/api/kodi")
+async def kodi_status():
+    if not kodi_mgr.config.enabled:
+        return {"online": False, "playing": False, "item": None, "installed": False}
+    return await kodi_mgr.get_status()
+
+
+@app.post("/api/kodi/play_pause")
+async def kodi_play_pause():
+    _require_kodi()
+    return _kodi_result(await kodi_mgr.play_pause())
+
+
+@app.post("/api/kodi/stop")
+async def kodi_stop():
+    _require_kodi()
+    return _kodi_result(await kodi_mgr.stop())
+
+
+@app.post("/api/kodi/input")
+async def kodi_input(payload: Dict[str, str] = Body(...)):
+    _require_kodi()
+    return _kodi_result(await kodi_mgr.send_input(payload.get("action", "")))
+
+
+@app.post("/api/kodi/launch")
+async def kodi_launch():
+    _require_kodi()
+    return _kodi_result(await kodi_mgr.launch_kodi())
+
+
+@app.post("/api/kodi/quit")
+async def kodi_quit():
+    _require_kodi()
+    return {"status": "ok" if await kodi_mgr.quit_kodi() else "failed"}
 
 
 @app.get("/api/pi/rpiplay")

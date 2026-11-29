@@ -318,7 +318,7 @@ homeauto/
 │   ├── screensaver_manager.py # Photo slideshow & ambient data manager
 │   ├── system_manager.py      # Pi telemetry (CPU, Temp, Memory, Screen power)
 │   ├── pi_control.py          # Pi controls: Wi-Fi, Bluetooth power, desktop, power, screen mirroring
-│   └── pi_agent.py            # Pi-side agent (127.0.0.1:8765) for kiosk-only installs
+│   └── pi_agent.py            # Pi-side agent (127.0.0.1:8765) for kiosk-only installs: Bluetooth, mirroring, Kodi
 ├── frontend/
 │   ├── index.html             # Touchscreen Dashboard & Web App
 │   ├── css/

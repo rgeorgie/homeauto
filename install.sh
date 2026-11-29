@@ -143,6 +143,83 @@ setup_zram_swap() {
   fi
 }
 
+# Asks (before anything is installed) whether Kodi should be installed on this machine's own display.
+# Skip the question with HOMEAUTO_INSTALL_KODI=yes|no (unattended installs). Sets INSTALL_KODI to yes/no.
+ask_install_kodi() {
+  local default="${1:-no}" hint="[y/N]"
+  [ "$default" = "yes" ] && hint="[Y/n]"
+  case "${HOMEAUTO_INSTALL_KODI:-}" in
+    [Yy]*) INSTALL_KODI="yes"; return 0 ;;
+    [Nn]*) INSTALL_KODI="no"; return 0 ;;
+  esac
+  INSTALL_KODI="$default"
+  if [ ! -t 0 ]; then
+    echo "==> Not interactive: Kodi install = ${INSTALL_KODI} (set HOMEAUTO_INSTALL_KODI=yes|no to choose)."
+    return 0
+  fi
+  echo ""
+  read -r -p "Install Kodi on this device (media center started from the dashboard on this screen)? ${hint}: " answer
+  case "$answer" in
+    [Yy]*) INSTALL_KODI="yes" ;;
+    [Nn]*) INSTALL_KODI="no" ;;
+  esac
+}
+
+# Kiosk-only: installs Kodi, switches on its web server (JSON-RPC) and tells the Pi agent how to reach it.
+setup_local_kodi() {
+  echo "==> Installing Kodi for this kiosk..."
+  if ! $SUDO apt-get install -y kodi; then
+    echo "WARNING: Kodi could not be installed; the dashboard's Kodi page will not work on this kiosk."
+    return 0
+  fi
+
+  local kodi_port=8080 kodi_user=kodi kodi_pass kodi_cfg="$CURRENT_DIR/pi_agent_kodi.json"
+  # Keep the password from a previous install so the agent and Kodi stay in sync
+  if [ -f "$kodi_cfg" ]; then
+    kodi_pass="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('password',''))" "$kodi_cfg" 2>/dev/null || true)"
+  fi
+  kodi_pass="${kodi_pass:-$(head -c 12 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 12)}"
+
+  # Kodi reads its web server settings from guisettings.xml; settings missing from the file keep their defaults.
+  local kodi_dir="$HOME/.kodi/userdata" gui="$HOME/.kodi/userdata/guisettings.xml"
+  mkdir -p "$kodi_dir"
+  if [ ! -f "$gui" ]; then
+    cat > "$gui" <<EOF
+<settings version="2">
+    <setting id="services.webserver">true</setting>
+    <setting id="services.webserverport">${kodi_port}</setting>
+    <setting id="services.webserverauthentication">true</setting>
+    <setting id="services.webserverusername">${kodi_user}</setting>
+    <setting id="services.webserverpassword">${kodi_pass}</setting>
+</settings>
+EOF
+  else
+    # Kodi already ran once: update the settings it wrote (it rewrites the file on exit, so Kodi must not be running)
+    pkill -x kodi.bin 2>/dev/null || true
+    python3 - "$gui" "$kodi_port" "$kodi_user" "$kodi_pass" <<'PYEOF'
+import re, sys
+path, port, user, pw = sys.argv[1:5]
+wanted = {"services.webserver": "true", "services.webserverport": port, "services.webserverauthentication": "true",
+          "services.webserverusername": user, "services.webserverpassword": pw}
+xml = open(path).read()
+for key, val in wanted.items():
+    pat = re.compile(r'(<setting id="%s"[^>]*?)(?:/>|>.*?</setting>)' % re.escape(key), re.S)
+    new = lambda m, v=val: re.sub(r'\s+default="true"', "", m.group(1)) + ">" + v + "</setting>"
+    if pat.search(xml):
+        xml = pat.sub(new, xml, count=1)
+    else:
+        xml = xml.replace("</settings>", '    <setting id="%s">%s</setting>\n</settings>' % (key, val))
+open(path, "w").write(xml)
+PYEOF
+  fi
+
+  (umask 077; cat > "$kodi_cfg" <<EOF
+{"host": "127.0.0.1", "port": ${kodi_port}, "user": "${kodi_user}", "password": "${kodi_pass}", "launch_command": "kodi-standalone"}
+EOF
+  )
+  echo "==> Kodi installed; its web server is set to 127.0.0.1:${kodi_port} (agent settings in pi_agent_kodi.json)."
+}
+
 setup_pi_agent_service() {
   # Kiosk-only Pi: small local service so the web UI can scan/pair/route the Pi's own Bluetooth speaker
   echo "==> Setting up Pi Bluetooth agent (backend/pi_agent.py)..."
@@ -175,7 +252,9 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=default.target
 EOF
     systemctl --user daemon-reload
-    systemctl --user enable --now homeauto-agent.service 2>/dev/null || true
+    systemctl --user enable homeauto-agent.service 2>/dev/null || true
+    # restart (not just start) so an already-running agent picks up new code / the Kodi settings
+    systemctl --user restart homeauto-agent.service 2>/dev/null || true
     echo "==> User systemd service 'homeauto-agent.service' enabled (listens on 127.0.0.1:8765)."
   else
     echo "==> Run as a normal user (not root) to install the agent service; Bluetooth audio needs the user's PipeWire session."
@@ -455,6 +534,8 @@ run_scenario_kiosk_only() {
     server_url="${input_url%/}"
   fi
 
+  ask_install_kodi
+
   echo "==> Configuring Kiosk to connect to: $server_url"
 
   # Kiosk display packages
@@ -474,6 +555,10 @@ run_scenario_kiosk_only() {
   $SUDO apt-get install -y pipewire-audio wireplumber || $SUDO apt-get install -y pulseaudio pulseaudio-module-bluetooth || true
   if [ "$EUID" -ne 0 ]; then
     $SUDO usermod -a -G bluetooth,audio "$USER_NAME" 2>/dev/null || true
+  fi
+
+  if [ "$INSTALL_KODI" = "yes" ]; then
+    setup_local_kodi
   fi
 
   setup_pi_agent_service
@@ -500,12 +585,13 @@ run_scenario_all_in_one() {
   echo "🚀 Installing Scenario 3: All-in-One Standalone (Server + Kiosk on Raspberry Pi)..."
   echo "----------------------------------------------------------"
 
+  ask_install_kodi yes
+
   # All packages
   local pkgs=(
     python3-pip
     python3-venv
     python3-dev
-    kodi
     mpv
     ffmpeg
     chromium-browser
@@ -521,6 +607,10 @@ run_scenario_all_in_one() {
     # Fallback for systems where chromium-browser is named chromium
     $SUDO apt-get install -y chromium || true
   }
+
+  if [ "$INSTALL_KODI" = "yes" ]; then
+    $SUDO apt-get install -y kodi || echo "WARNING: Kodi could not be installed."
+  fi
 
   $SUDO apt-get install -y pipewire-audio wireplumber || $SUDO apt-get install -y pulseaudio pulseaudio-module-bluetooth || true
 

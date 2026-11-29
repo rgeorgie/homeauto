@@ -1,6 +1,21 @@
 // Kodi Integration & Touch Remote Controller
+// On a kiosk-only Pi (see bt_audio.js: btUsesAgent / btUrl) Kodi runs on the Pi itself, so every Kodi call and the
+// status poll go to the Pi agent instead of the remote server, which has no display to start Kodi on.
+
+async function kodiAgentLoop() {
+  try {
+    const res = await fetch(btUrl("/api/kodi"), { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.kodi = await res.json();
+    renderKodiStatus(state.kodi);
+  } catch (e) {
+    renderKodiStatus({ online: false, playing: false, item: null });
+  }
+  setTimeout(kodiAgentLoop, 3000);
+}
 
 function initKodiController() {
+  if (btUsesAgent()) kodiAgentLoop();
   const launchBtn = document.getElementById("btn-launch-kodi");
   const playPauseBtn = document.getElementById("btn-kodi-playpause");
   const stopBtn = document.getElementById("btn-kodi-stop");
@@ -35,7 +50,7 @@ function initKodiController() {
 
 async function kodiPost(url, body) {
   try {
-    const res = await fetch(url, {
+    const res = await fetch(btUrl(url), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {})
@@ -47,7 +62,7 @@ async function kodiPost(url, body) {
     }
     return true;
   } catch (e) {
-    showToast("Kodi: cannot reach HomeAuto server", 4000);
+    showToast(btUsesAgent() ? BT_AGENT_HINT : "Kodi: cannot reach HomeAuto server", 4000);
     return false;
   }
 }
