@@ -373,8 +373,8 @@ function floorplanBaseItemEl(pt, pos) {
     el.textContent = "📷";
     return el;
   }
-  if (kind === "pet_feeder") {
-    // A feeder has no on/off state: show online / offline only
+  if (kind === "pet_feeder" || kind === "sensor") {
+    // A feeder or other sensor (SOS button, temperature...) has no on/off state: show online / offline only
     el.className = `floorplan-device ${dev.online ? "on" : "offline"}`;
     el.textContent = floorplanDeviceLabel(dev);
     return el;
