@@ -73,6 +73,7 @@
       <div class="action-banner" style="margin-bottom: 24px;">
         <div style="min-width: 0; flex: 1;">
           <h2 style="font-size: 22px; font-weight: 700; margin-bottom: 4px;" id="welcome-title">Welcome Home</h2>
+          <div class="home-buttons" style="display: none;"></div>
           <p style="color: rgba(255,255,255,0.8); font-size: 14px; display: none;" id="kodi-banner-title"></p>
           <div id="banner-radio" style="display: none; margin-top: 8px;">
             <div id="banner-radio-status" style="color: rgba(255,255,255,0.8); font-size: 14px;"></div>
@@ -106,9 +107,8 @@
       <div id="dashboard-floorplan" style="display: none; margin-bottom: 24px;"></div>
 
       <!-- Quick Cards Grid -->
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+      <div style="margin-bottom: 16px;">
         <h3 style="font-size: 18px; color: var(--text-muted);">Quick Device Controls</h3>
-        <select class="form-select home-filter" aria-label="Home" style="width: auto; min-width: 180px;"></select>
       </div>
       <div id="quick-devices-grid">
         <!-- Rendered dynamically by tuya_cards.js -->

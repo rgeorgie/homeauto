@@ -919,6 +919,20 @@ body {
 }
 body.floorplan-fs { overflow: hidden; }
 
+/* Home selection buttons (dashboard bar above the floor plan) */
+.home-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.home-btn {
+  padding: 8px 16px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.home-btn.active { background: #fff; border-color: #fff; color: #111827; }
+
 /* ---------------- Responsive ---------------- */
 @media (max-width: 1100px) {
   .app-header { padding: 12px 18px; }

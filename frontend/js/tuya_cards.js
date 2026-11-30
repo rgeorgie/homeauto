@@ -336,11 +336,42 @@ function roomLabel(dev) {
   return !r || r === "Default" ? "No room assigned" : r;
 }
 
+// Switches the whole UI (device lists, floor plan editor and dashboard plan) to another home
+function selectHome(home) {
+  localStorage.setItem(HOME_FILTER_KEY, home);
+  if (home !== ALL_HOMES) floorplanHome = home;
+  floorplanPendingDeviceId = null;
+  dashboardRoomName = null;
+  renderTuyaDevices(state.devices);
+  renderFloorplanEditor();
+  renderDashboardFloorplan();
+}
+
 function updateHomeFilters(devices) {
   const homes = [...new Set(devices.map(d => d.home).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const hasUnhomed = devices.some(d => !d.home);
   let selected = getSelectedHome();
   if (selected !== ALL_HOMES && !homes.includes(selected)) selected = ALL_HOMES;
+
+  // Home buttons above the dashboard floor plan: the plan always shows one real home
+  const activeHome = homes.length ? resolveFloorplanHome() : "";
+  document.querySelectorAll(".home-buttons").forEach(bar => {
+    const key = homes.join("\u0001");
+    if (bar.dataset.homes !== key) {
+      bar.dataset.homes = key;
+      bar.replaceChildren(...homes.map(h => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "home-btn";
+        btn.dataset.home = h;
+        btn.textContent = `🏠 ${h}`;
+        btn.onclick = () => selectHome(h);
+        return btn;
+      }));
+    }
+    bar.style.display = homes.length > 1 ? "" : "none";
+    bar.querySelectorAll(".home-btn").forEach(btn => btn.classList.toggle("active", btn.dataset.home === activeHome));
+  });
 
   document.querySelectorAll(".home-filter").forEach(sel => {
     // Rebuilding options on every state push would close an open dropdown; only rebuild when the list changed
@@ -355,10 +386,7 @@ function updateHomeFilters(devices) {
     }
     sel.disabled = homes.length === 0;
     sel.value = selected;
-    sel.onchange = () => {
-      localStorage.setItem(HOME_FILTER_KEY, sel.value);
-      renderTuyaDevices(state.devices);
-    };
+    sel.onchange = () => selectHome(sel.value);
   });
   return selected;
 }

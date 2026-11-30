@@ -225,14 +225,7 @@ function initFloorplanEditor() {
   });
 
   // The editor's own home dropdown. It also updates the shared filter so the dashboard matches.
-  document.getElementById("floorplan-home-select")?.addEventListener("change", (e) => {
-    floorplanHome = e.target.value;
-    localStorage.setItem(HOME_FILTER_KEY, floorplanHome);
-    floorplanPendingDeviceId = null;
-    renderTuyaDevices(state.devices);
-    renderFloorplanEditor();
-    renderDashboardFloorplan();
-  });
+  document.getElementById("floorplan-home-select")?.addEventListener("change", (e) => selectHome(e.target.value));
 }
 
 function toPlanCoords(canvas, e) {
