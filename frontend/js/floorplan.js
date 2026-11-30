@@ -586,12 +586,7 @@ function renderDashboardFloorplan() {
     }
     if (dashboardRoomName === room.name) el.classList.add("selected");
     el.addEventListener("click", () => {
-      if (!dashboardFloorplanFullscreen) {
-        // Tapping a room opens the plan full screen with that room selected
-        dashboardRoomName = room.name;
-        setDashboardFloorplanFullscreen(true);
-        return;
-      }
+      // Tapping a room only shows its devices; full screen is opened by tapping outside the rooms
       dashboardRoomName = dashboardRoomName === room.name ? null : room.name;
       renderDashboardFloorplan();
     });
