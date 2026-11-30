@@ -228,7 +228,8 @@ setup_pi_agent_service() {
     python3 -m venv venv
   fi
   "$CURRENT_DIR/venv/bin/pip" install --upgrade pip >/dev/null
-  "$CURRENT_DIR/venv/bin/pip" install fastapi "uvicorn[standard]" pydantic pyyaml
+  # requests: the agent's Kodi support (backend/kodi_manager.py) imports it
+  "$CURRENT_DIR/venv/bin/pip" install fastapi "uvicorn[standard]" pydantic pyyaml requests
 
   if [ "$EUID" -ne 0 ]; then
     loginctl enable-linger "$USER_NAME" 2>/dev/null || true
