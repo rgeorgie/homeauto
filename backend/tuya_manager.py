@@ -961,6 +961,8 @@ class TuyaManager:
         if state.get("type") not in ("sensor", "climate", "pet_feeder"):
             channels = extract_switch_channels(dps, dp_map=dp_map)
         state["channels"] = channels
+        if channels:
+            is_on = any(ch["is_on"] for ch in channels)  # multi-line: on if any line is on, not just line 1
         if (state.get("category") or "").lower() == "kt" or state.get("type") == "ac":
             fan = dps.get("5")
             state["fan_speed"] = fan if isinstance(fan, str) else state.get("fan_speed")
@@ -1095,6 +1097,8 @@ class TuyaManager:
         apply_power_to_state(state, extract_power_data(codes, True, state.get("type", "")))
         if state.get("type") not in ("sensor", "climate", "pet_feeder", "camera"):
             state["channels"] = extract_switch_channels(codes, cloud=True)
+            if state["channels"]:
+                is_on = any(ch["is_on"] for ch in state["channels"])  # multi-line: on if any line is on, not just switch_1
         if (state.get("category") or "").lower() == "kt" or state.get("type") == "ac":
             # Air conditioner: working mode and fan speed (the current/target temperature are handled above)
             if isinstance(codes.get("mode"), str):
