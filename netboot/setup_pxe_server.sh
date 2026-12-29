@@ -159,13 +159,13 @@ LABEL live
     MENU DEFAULT
     KERNEL alpine/vmlinuz-lts
     INITRD alpine/initramfs-lts
-    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz console=tty0 quiet
+    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz console=tty0 usbcore.autosuspend=-1 quiet
 
 LABEL install_usb
     MENU LABEL 2. ^Install Kiosk to USB Storage / Disk
     KERNEL alpine/vmlinuz-lts
     INITRD alpine/initramfs-lts
-    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 quiet
+    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 usbcore.autosuspend=-1 quiet
 
 LABEL reboot
     MENU LABEL 3. ^Reboot System
@@ -195,13 +195,13 @@ choose --timeout 5000 --default live target && goto \${target}
 
 :live
 echo Booting Live Kiosk into RAM...
-kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz console=tty0 quiet
+kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz console=tty0 usbcore.autosuspend=-1 quiet
 initrd \${base-url}/initramfs-lts
 boot
 
 :install_usb
 echo Booting USB Installer...
-kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 quiet
+kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 usbcore.autosuspend=-1 quiet
 initrd \${base-url}/initramfs-lts
 boot
 

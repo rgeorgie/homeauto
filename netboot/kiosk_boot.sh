@@ -24,6 +24,18 @@ echo "🏡 HomeAuto 15\" Touchscreen Kiosk (Netboot Diskless)"
 echo "Target Server: ${SERVER_URL}"
 echo "=========================================================="
 
+# Make sure the USB keyboard / touchscreen (HID) drivers are loaded before anything asks for input
+for mod in usbhid hid_generic hid_multitouch evdev; do
+  modprobe "$mod" 2>/dev/null || true
+done
+
+# Keep USB devices powered: an idle keyboard that autosuspends can stop responding (also set via usbcore.autosuspend=-1)
+echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+for ctl in /sys/bus/usb/devices/*/power/control; do
+  [ -w "$ctl" ] && echo on > "$ctl" 2>/dev/null
+done
+true
+
 # Check if USB installation was requested via boot parameter (e.g. from iPXE menu)
 CMDLINE=$(cat /proc/cmdline 2>/dev/null || echo "")
 if echo "$CMDLINE" | grep -Eq 'homeauto_action=install_usb|install_usb=1|homeauto_install=1'; then

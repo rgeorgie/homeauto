@@ -211,27 +211,30 @@ for part in "${CHOSEN_DEV}"* [0-9]; do
   fi
 done
 
-# 4. Partition Target Device (GPT: 256MB ESP + Remaining Root)
+# 4. Partition Target Device (GPT: 1MB BIOS boot + 256MB ESP + Remaining Root)
+# The BIOS boot partition is where GRUB embeds itself for legacy BIOS boot on a GPT disk.
 echo "==> Creating partition table on ${CHOSEN_DEV}..."
 dd if=/dev/zero of="${CHOSEN_DEV}" bs=1M count=10 status=none conv=fsync
 
 parted -s "${CHOSEN_DEV}" mklabel gpt
-parted -s "${CHOSEN_DEV}" mkpart '"ESP"' fat32 1MiB 257MiB
-parted -s "${CHOSEN_DEV}" set 1 esp on
-parted -s "${CHOSEN_DEV}" set 1 boot on
-parted -s "${CHOSEN_DEV}" mkpart '"root"' ext4 257MiB 100%
+parted -s "${CHOSEN_DEV}" mkpart '"BIOS"' 1MiB 2MiB
+parted -s "${CHOSEN_DEV}" set 1 bios_grub on
+parted -s "${CHOSEN_DEV}" mkpart '"ESP"' fat32 2MiB 258MiB
+parted -s "${CHOSEN_DEV}" set 2 esp on
+parted -s "${CHOSEN_DEV}" set 2 boot on
+parted -s "${CHOSEN_DEV}" mkpart '"root"' ext4 258MiB 100%
 
 # Refresh partition table
 partprobe "${CHOSEN_DEV}" 2>/dev/null || true
 sleep 2
 
 # Determine partition paths (handles both /dev/sda1 and /dev/nvme0n1p1)
-if [ -b "${CHOSEN_DEV}p1" ]; then
-  PART_BOOT="${CHOSEN_DEV}p1"
-  PART_ROOT="${CHOSEN_DEV}p2"
-elif [ -b "${CHOSEN_DEV}1" ]; then
-  PART_BOOT="${CHOSEN_DEV}1"
-  PART_ROOT="${CHOSEN_DEV}2"
+if [ -b "${CHOSEN_DEV}p3" ]; then
+  PART_BOOT="${CHOSEN_DEV}p2"
+  PART_ROOT="${CHOSEN_DEV}p3"
+elif [ -b "${CHOSEN_DEV}3" ]; then
+  PART_BOOT="${CHOSEN_DEV}2"
+  PART_ROOT="${CHOSEN_DEV}3"
 else
   echo "❌ Error: Partitions not found after creation."
   exit 1
@@ -404,20 +407,49 @@ for fs in dev proc sys; do
   mount --bind "/$fs" "$TARGET_MNT/$fs"
 done
 
-# Install GRUB EFI (Removable fallback boot path for thin clients)
-chroot "$TARGET_MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=BOOT --removable --no-nvram 2>/dev/null || true
+# The initramfs must be able to mount an ext4 root on a USB disk
+mkdir -p "$TARGET_MNT/etc/mkinitfs"
+echo 'features="ata base ide scsi usb virtio ext4"' > "$TARGET_MNT/etc/mkinitfs/mkinitfs.conf"
+KVER=$(ls "$TARGET_MNT/lib/modules" 2>/dev/null | head -n1)
+if [ -n "$KVER" ]; then
+  chroot "$TARGET_MNT" mkinitfs -o /boot/initramfs-lts "$KVER" || true
+fi
+if [ ! -f "$TARGET_MNT/boot/vmlinuz-lts" ] || [ ! -f "$TARGET_MNT/boot/initramfs-lts" ]; then
+  echo "❌ Kernel or initramfs missing in /boot of the new system:"
+  ls -l "$TARGET_MNT/boot"
+  exit 1
+fi
 
-# Install GRUB Legacy BIOS (MBR)
-chroot "$TARGET_MNT" grub-install --target=i386-pc "${CHOSEN_DEV}" 2>/dev/null || true
+# Install GRUB EFI (Removable fallback boot path for thin clients)
+EFI_OK=0
+if chroot "$TARGET_MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=BOOT --removable --no-nvram; then
+  EFI_OK=1
+else
+  echo "⚠️  GRUB UEFI install failed (see the error above)."
+fi
+
+# Install GRUB Legacy BIOS (uses the BIOS boot partition)
+BIOS_OK=0
+if chroot "$TARGET_MNT" grub-install --target=i386-pc "${CHOSEN_DEV}"; then
+  BIOS_OK=1
+else
+  echo "⚠️  GRUB legacy BIOS install failed (see the error above)."
+fi
+
+if [ "$EFI_OK" -eq 0 ] && [ "$BIOS_OK" -eq 0 ]; then
+  echo "❌ No bootloader could be installed; the USB drive will not boot."
+  exit 1
+fi
 
 # Generate grub.cfg
+mkdir -p "$TARGET_MNT/boot/grub"
 cat << 'EOF' > "$TARGET_MNT/boot/grub/grub.cfg"
 set default=0
 set timeout=2
 
 menuentry "HomeAuto Touchscreen Kiosk" {
     search --no-floppy --label --set=root homeauto-root
-    linux /boot/vmlinuz-lts root=LABEL=homeauto-root modules=ext4 quiet console=tty0
+    linux /boot/vmlinuz-lts root=LABEL=homeauto-root modules=ext4 usbdelay=5 usbcore.autosuspend=-1 quiet console=tty0
     initrd /boot/initramfs-lts
 }
 EOF
@@ -433,6 +465,8 @@ umount "$TARGET_MNT" 2>/dev/null || true
 echo ""
 echo "=========================================================="
 echo "🎉 HomeAuto Kiosk installed successfully onto ${CHOSEN_DEV}!"
+[ "$EFI_OK" -eq 1 ] && echo "   Bootloader: UEFI OK" || echo "   Bootloader: UEFI not installed"
+[ "$BIOS_OK" -eq 1 ] && echo "   Bootloader: Legacy BIOS OK" || echo "   Bootloader: Legacy BIOS not installed"
 echo "=========================================================="
 echo "Next Steps:"
 echo "  1. You can now reboot the thin client."
