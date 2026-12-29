@@ -262,22 +262,11 @@ cat << 'EOF' > "$TARGET_MNT/etc/apk/repositories"
 http://dl-cdn.alpinelinux.org/alpine/v3.20/main
 http://dl-cdn.alpinelinux.org/alpine/v3.20/community
 EOF
+# apk --root only trusts the signing keys found inside the target root; without them the
+# package index is rejected as untrusted and every package shows up as "no such package"
+cp -a /etc/apk/keys "$TARGET_MNT/etc/apk/"
 
-# Fail early with a readable reason if the package index cannot be downloaded
-if ! apk --root "$TARGET_MNT" --initdb --update-cache update; then
-  echo ""
-  echo "❌ Could not download the Alpine package index."
-  echo "--- Network diagnostics ---"
-  echo "Date: $(date)"
-  ip -4 addr show 2>/dev/null | grep -E 'inet |^[0-9]+:'
-  ip route 2>/dev/null
-  echo "DNS: $(cat /etc/resolv.conf 2>/dev/null | tr '\n' ' ')"
-  nslookup dl-cdn.alpinelinux.org 2>&1 | tail -4
-  echo "---------------------------"
-  exit 1
-fi
-
-apk --root "$TARGET_MNT" --initdb --update-cache add \
+if ! apk --root "$TARGET_MNT" --initdb --update-cache add \
   alpine-base \
   linux-lts \
   grub-efi \
@@ -312,6 +301,17 @@ apk --root "$TARGET_MNT" --initdb --update-cache add \
   ca-certificates \
   jq \
   tzdata
+then
+  echo ""
+  echo "❌ Package installation failed (see the apk errors above)."
+  echo "--- Network diagnostics ---"
+  echo "Date: $(date)"
+  ip -4 addr show 2>/dev/null | grep -E 'inet |^[0-9]+:'
+  ip route 2>/dev/null
+  echo "DNS: $(cat /etc/resolv.conf 2>/dev/null | tr '\n' ' ')"
+  echo "---------------------------"
+  exit 1
+fi
 
 # 8. Configure fstab
 ROOT_UUID=$(blkid -s UUID -o value "${PART_ROOT}" 2>/dev/null || echo "")
