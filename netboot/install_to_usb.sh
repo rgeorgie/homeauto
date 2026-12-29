@@ -124,13 +124,77 @@ read -r -p "Do you want to configure Wi-Fi on this kiosk? [y/N]: " configure_wif
 WIFI_SSID=""
 WIFI_PASS=""
 
+# Finds the first wireless interface (sets WIFI_IFACE)
+detect_wifi_iface() {
+  WIFI_IFACE=""
+  for n in /sys/class/net/*; do
+    if [ -d "$n/wireless" ]; then
+      WIFI_IFACE=$(basename "$n")
+      break
+    fi
+  done
+}
+
+# Scans for networks, strongest first, one SSID per line (sets NETWORKS). Returns 1 if none found.
+scan_wifi_networks() {
+  detect_wifi_iface
+  if [ -z "$WIFI_IFACE" ]; then
+    # Many USB adapters need a firmware package that the netboot image does not ship
+    echo "No Wi-Fi adapter ready; trying to install adapter firmware..."
+    apk add --no-cache iw linux-firmware-mediatek >/dev/null 2>&1 || true
+    modprobe -r mt7601u 2>/dev/null || true
+    modprobe mt7601u 2>/dev/null || true
+    sleep 3
+    detect_wifi_iface
+  fi
+  [ -n "$WIFI_IFACE" ] || return 1
+
+  ip link set "$WIFI_IFACE" up 2>/dev/null || true
+  NETWORKS=""
+  scan_tries=0
+  while [ -z "$NETWORKS" ] && [ "$scan_tries" -lt 3 ]; do
+    NETWORKS=$(iw dev "$WIFI_IFACE" scan 2>/dev/null | awk '
+      /^BSS /      { sig = "" }
+      /signal:/    { sig = $2 }
+      /^[ \t]+SSID: / { s = $0; sub(/^[ \t]+SSID: /, "", s); if (s != "") print sig "\t" s }
+    ' | sort -rn | awk -F'\t' '!seen[$2]++ { print $2 }')
+    scan_tries=$((scan_tries + 1))
+    [ -n "$NETWORKS" ] || sleep 2
+  done
+  [ -n "$NETWORKS" ]
+}
+
 case "$configure_wifi" in
   [Yy]*)
     echo ""
-    read -r -p "Enter Wi-Fi SSID (Network Name): " WIFI_SSID
+    echo "Scanning for Wi-Fi networks..."
+    while :; do
+      if scan_wifi_networks; then
+        echo ""
+        echo "Available Wi-Fi networks (strongest first):"
+        printf "%s\n" "$NETWORKS" | nl -w2 -s') '
+        echo ""
+        read -r -p "Select a number, [r] to rescan, or [m] to type the name manually: " choice
+        case "$choice" in
+          r|R) echo "Rescanning..."; continue ;;
+          m|M) read -r -p "Enter Wi-Fi SSID (Network Name): " WIFI_SSID ;;
+          ""|*[!0-9]*) echo "Invalid choice."; continue ;;
+          *)
+            WIFI_SSID=$(printf "%s\n" "$NETWORKS" | sed -n "${choice}p")
+            if [ -z "$WIFI_SSID" ]; then
+              echo "Invalid choice."
+              continue
+            fi
+            ;;
+        esac
+      else
+        echo "No Wi-Fi networks found (adapter missing or no networks in range)."
+        read -r -p "Enter Wi-Fi SSID manually (leave empty to skip): " WIFI_SSID
+      fi
+      break
+    done
     if [ -n "$WIFI_SSID" ]; then
-      read -r -s -p "Enter Wi-Fi Password: " WIFI_PASS
-      echo ""
+      read -r -p "Enter Wi-Fi Password for \"${WIFI_SSID}\" (shown as you type): " WIFI_PASS
     fi
     ;;
 esac
@@ -190,10 +254,25 @@ mount "${PART_BOOT}" "$TARGET_MNT/boot/efi"
 # 7. Install Alpine Linux Base & Kiosk Packages
 echo "==> Installing Alpine Linux Base and Kiosk packages onto USB..."
 mkdir -p "$TARGET_MNT/etc/apk"
+# Plain http: HTTPS needs a correct clock, which a diskless thin client often lacks (apk still verifies package signatures)
 cat << 'EOF' > "$TARGET_MNT/etc/apk/repositories"
-https://dl-cdn.alpinelinux.org/alpine/v3.20/main
-https://dl-cdn.alpinelinux.org/alpine/v3.20/community
+http://dl-cdn.alpinelinux.org/alpine/v3.20/main
+http://dl-cdn.alpinelinux.org/alpine/v3.20/community
 EOF
+
+# Fail early with a readable reason if the package index cannot be downloaded
+if ! apk --root "$TARGET_MNT" --initdb --update-cache update; then
+  echo ""
+  echo "❌ Could not download the Alpine package index."
+  echo "--- Network diagnostics ---"
+  echo "Date: $(date)"
+  ip -4 addr show 2>/dev/null | grep -E 'inet |^[0-9]+:'
+  ip route 2>/dev/null
+  echo "DNS: $(cat /etc/resolv.conf 2>/dev/null | tr '\n' ' ')"
+  nslookup dl-cdn.alpinelinux.org 2>&1 | tail -4
+  echo "---------------------------"
+  exit 1
+fi
 
 apk --root "$TARGET_MNT" --initdb --update-cache add \
   alpine-base \
