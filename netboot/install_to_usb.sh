@@ -19,8 +19,8 @@ echo "💾 HomeAuto USB Kiosk Installer"
 echo "Target HomeAuto Server: ${HOMEAUTO_SERVER}"
 echo "=========================================================="
 
-# 1. Discover USB Storage Devices
-echo "Scanning for connected USB storage drives..."
+# 1. Discover disks (USB drives and internal SATA / mSATA / NVMe / eMMC drives)
+echo "Scanning for disks..."
 
 # The diskless netboot image does not autoload USB storage drivers, so load them
 # explicitly and trigger a device rescan before looking for drives.
@@ -34,33 +34,32 @@ elif command -v mdev >/dev/null 2>&1; then
   mdev -s 2>/dev/null || true
 fi
 
+# Each entry: /dev/name:model:size:TYPE  (TYPE = USB or INTERNAL)
 scan_usb() {
   USB_DEVICES=""
-  for dev in /sys/block/sd* /sys/block/nvme*n1; do
+  for dev in /sys/block/sd* /sys/block/nvme*n1 /sys/block/mmcblk[0-9]; do
     [ -e "$dev" ] || continue
     DEV_NAME=$(basename "$dev")
     DEV_PATH="/dev/$DEV_NAME"
 
-    # Check if removable or on USB bus
-    IS_USB=0
+    # USB bus or removable media = external drive; anything else (SATA/mSATA/NVMe/eMMC) = internal
+    DEV_TYPE="INTERNAL"
     if readlink -f "$dev" | grep -qi 'usb'; then
-      IS_USB=1
+      DEV_TYPE="USB"
     elif [ -f "$dev/removable" ] && [ "$(cat "$dev/removable")" = "1" ]; then
-      IS_USB=1
+      DEV_TYPE="USB"
     fi
 
-    if [ "$IS_USB" -eq 1 ]; then
-      SIZE_SECTORS=$(cat "$dev/size" 2>/dev/null || echo 0)
-      SIZE_GB=$((SIZE_SECTORS / 2097152))
-      MODEL=$(cat "$dev/device/model" 2>/dev/null | tr -s ' ' || echo "USB Drive")
-      if [ "$SIZE_GB" -ge 1 ]; then
-        USB_DEVICES="${USB_DEVICES}${DEV_PATH}:${MODEL}:${SIZE_GB}GB\n"
-      fi
+    SIZE_SECTORS=$(cat "$dev/size" 2>/dev/null || echo 0)
+    SIZE_GB=$((SIZE_SECTORS / 2097152))
+    MODEL=$(cat "$dev/device/model" 2>/dev/null | tr -s ' ' || echo "Disk")
+    if [ "$SIZE_GB" -ge 1 ]; then
+      USB_DEVICES="${USB_DEVICES}${DEV_PATH}:${MODEL}:${SIZE_GB}GB:${DEV_TYPE}\n"
     fi
   done
 }
 
-# USB drives can take several seconds to enumerate; retry before giving up
+# Drives can take several seconds to enumerate; retry before giving up
 TRIES=0
 scan_usb
 while [ -z "$USB_DEVICES" ] && [ "$TRIES" -lt 10 ]; do
@@ -68,10 +67,13 @@ while [ -z "$USB_DEVICES" ] && [ "$TRIES" -lt 10 ]; do
   sleep 1
   scan_usb
 done
+# Internal drives show up at once; give USB drives a moment, then rescan
+sleep 3
+scan_usb
 
 if [ -z "$USB_DEVICES" ]; then
   echo ""
-  echo "❌ No USB storage devices (>= 1GB) were detected."
+  echo "❌ No disks (>= 1GB) were detected."
   echo "--- Diagnostics (send this output if the problem persists) ---"
   echo "Kernel: $(uname -r)"
   echo "Block devices: $(ls /sys/block 2>/dev/null | tr '\n' ' ')"
@@ -82,24 +84,35 @@ if [ -z "$USB_DEVICES" ]; then
   echo "Recent kernel messages (usb/scsi/sd):"
   dmesg 2>/dev/null | grep -Ei 'usb|scsi|sd[a-z]' | tail -15
   echo "---------------------------------------------------------------"
-  echo "Please insert a USB flash drive or USB SSD and run: install_to_usb"
+  echo "Please connect a drive and run: install_to_usb"
   exit 1
 fi
 
 echo ""
-echo "Detected USB Storage Device(s):"
+echo "Detected disks:"
 echo "----------------------------------------------------------"
-printf "%b" "$USB_DEVICES" | nl -w2 -s') '
+printf "%b" "$USB_DEVICES" | awk -F: '{ printf "%2d) %-12s %-28s %8s  [%s]\n", NR, $1, $2, $3, $4 }'
 echo "----------------------------------------------------------"
+echo "INTERNAL = built-in drive (SATA / mSATA / NVMe / eMMC), USB = external drive."
 
 # Select Target Device
-DEV_COUNT=$(printf "%b" "$USB_DEVICES" | grep -c '/dev/')
-if [ "$DEV_COUNT" -eq 1 ]; then
-  CHOSEN_DEV=$(printf "%b" "$USB_DEVICES" | cut -d: -f1 | head -n1)
-  echo "Auto-selected single USB drive: ${CHOSEN_DEV}"
-else
-  read -r -p "Enter device path to install onto (e.g. /dev/sda or /dev/sdb): " CHOSEN_DEV
-fi
+CHOSEN_DEV=""
+CHOSEN_TYPE=""
+while [ -z "$CHOSEN_DEV" ]; do
+  read -r -p "Select the number of the disk to install onto: " sel
+  case "$sel" in
+    ""|*[!0-9]*) echo "Enter a number from the list." ;;
+    *)
+      LINE=$(printf "%b" "$USB_DEVICES" | sed -n "${sel}p")
+      if [ -n "$LINE" ]; then
+        CHOSEN_DEV=$(echo "$LINE" | cut -d: -f1)
+        CHOSEN_TYPE=$(echo "$LINE" | cut -d: -f4)
+      else
+        echo "Enter a number from the list."
+      fi
+      ;;
+  esac
+done
 
 if [ ! -b "$CHOSEN_DEV" ]; then
   echo "❌ Error: $CHOSEN_DEV is not a valid block device."
@@ -107,12 +120,24 @@ if [ ! -b "$CHOSEN_DEV" ]; then
 fi
 
 echo ""
+echo "Current contents of ${CHOSEN_DEV}:"
+blkid 2>/dev/null | grep "^${CHOSEN_DEV}" | sed 's/^/  /' || true
+echo ""
 echo "⚠️  WARNING: ALL DATA ON ${CHOSEN_DEV} WILL BE COMPLETELY ERASED!"
-echo "Target: ${CHOSEN_DEV}"
-read -r -p "Are you sure you want to proceed? (yes/no): " confirm
-if [ "$confirm" != "yes" ] && [ "$confirm" != "y" ]; then
-  echo "Installation aborted."
-  exit 0
+if [ "$CHOSEN_TYPE" = "INTERNAL" ]; then
+  echo "This is an INTERNAL drive: any operating system on it (for example Ubuntu) will be destroyed."
+  read -r -p "Type the device name (${CHOSEN_DEV}) to confirm: " confirm
+  if [ "$confirm" != "$CHOSEN_DEV" ]; then
+    echo "Installation aborted."
+    exit 0
+  fi
+else
+  echo "Target: ${CHOSEN_DEV}"
+  read -r -p "Are you sure you want to proceed? (yes/no): " confirm
+  if [ "$confirm" != "yes" ] && [ "$confirm" != "y" ]; then
+    echo "Installation aborted."
+    exit 0
+  fi
 fi
 
 # Wi-Fi Setup Prompt
@@ -498,6 +523,40 @@ done
 umount "$TARGET_MNT/boot/efi" 2>/dev/null || true
 umount "$TARGET_MNT" 2>/dev/null || true
 
+# Re-mount read-only and check that what the BIOS needs is really on the stick
+echo "==> Verifying the boot files on ${CHOSEN_DEV}..."
+VERIFY_MNT="/mnt/usb-verify"
+mkdir -p "$VERIFY_MNT"
+if dd if="${CHOSEN_DEV}" bs=512 count=1 2>/dev/null | grep -q "GRUB"; then
+  echo "  ✓ Legacy BIOS: GRUB boot code found in the first sector"
+else
+  echo "  ✗ Legacy BIOS: NO GRUB boot code in the first sector"
+fi
+if mount -o ro "${PART_BOOT}" "$VERIFY_MNT" 2>/dev/null; then
+  echo "  EFI partition: $(ls "$VERIFY_MNT/EFI" 2>/dev/null | tr '\n' ' ')"
+  if [ -f "$VERIFY_MNT/EFI/BOOT/BOOTX64.EFI" ]; then
+    echo "  ✓ UEFI: EFI/BOOT/BOOTX64.EFI present"
+  else
+    echo "  ✗ UEFI: EFI/BOOT/BOOTX64.EFI MISSING"
+  fi
+  umount "$VERIFY_MNT" 2>/dev/null || true
+else
+  echo "  ✗ Could not mount the EFI partition ${PART_BOOT}"
+fi
+if mount -o ro "${PART_ROOT}" "$VERIFY_MNT" 2>/dev/null; then
+  if grep -q "HomeAuto Touchscreen Kiosk" "$VERIFY_MNT/boot/grub/grub.cfg" 2>/dev/null; then
+    echo "  ✓ boot/grub/grub.cfg contains the HomeAuto entry"
+  else
+    echo "  ✗ boot/grub/grub.cfg is missing or has no HomeAuto entry"
+  fi
+  echo "  /boot: $(ls "$VERIFY_MNT/boot" 2>/dev/null | tr '\n' ' ')"
+  umount "$VERIFY_MNT" 2>/dev/null || true
+else
+  echo "  ✗ Could not mount the root partition ${PART_ROOT}"
+fi
+echo "  Partition table:"
+parted -s "${CHOSEN_DEV}" print 2>/dev/null | grep -E '^ ?[0-9]|Partition Table' | sed 's/^/    /'
+
 echo ""
 echo "=========================================================="
 echo "🎉 HomeAuto Kiosk installed successfully onto ${CHOSEN_DEV}!"
@@ -506,7 +565,8 @@ echo "🎉 HomeAuto Kiosk installed successfully onto ${CHOSEN_DEV}!"
 echo "=========================================================="
 echo "Next Steps:"
 echo "  1. You can now reboot the thin client."
-echo "  2. In BIOS/UEFI, set the USB drive as the 1st Boot Device."
-echo "  3. The thin client will boot directly from this USB drive and"
+echo "  2. In BIOS/UEFI, set ${CHOSEN_DEV} (the drive you just installed) as the 1st Boot Device."
+echo "     If you installed onto the internal drive, unplug any USB stick first."
+echo "  3. The thin client will boot directly from this drive and"
 echo "     automatically display HomeAuto at ${HOMEAUTO_SERVER}"
 echo "=========================================================="
