@@ -93,7 +93,7 @@ cat << 'EOF' > "$BUILD_DIR/etc/inittab"
 ::wait:/sbin/openrc default
 
 # Start kiosk on tty1 automatically
-tty1::respawn:/bin/sh /etc/local.d/00-homeauto-kiosk.start
+tty1::respawn:/bin/sh /usr/local/bin/homeauto-kiosk
 tty2::respawn:/sbin/getty 38400 tty2
 
 ::ctrlaltdel:/sbin/reboot
@@ -108,8 +108,10 @@ DISABLE_GPU=0
 EOF
 
 # 7. Copy runtime kiosk boot script
-cp "$SCRIPT_DIR/kiosk_boot.sh" "$BUILD_DIR/etc/local.d/00-homeauto-kiosk.start"
-chmod +x "$BUILD_DIR/etc/local.d/00-homeauto-kiosk.start"
+# (not in /etc/local.d: the OpenRC "local" service runs *.start files in the foreground,
+#  and this script never exits, which would hang boot. It is launched from inittab instead.)
+cp "$SCRIPT_DIR/kiosk_boot.sh" "$BUILD_DIR/usr/local/bin/homeauto-kiosk"
+chmod +x "$BUILD_DIR/usr/local/bin/homeauto-kiosk"
 
 # 8. Copy USB installer script into PATH
 cp "$SCRIPT_DIR/install_to_usb.sh" "$BUILD_DIR/usr/local/bin/install_to_usb"

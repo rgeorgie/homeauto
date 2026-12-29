@@ -252,9 +252,10 @@ TOUCHSCREEN_TRANSFORMATION=""
 DISABLE_GPU=0
 EOF
 
-cp /etc/local.d/00-homeauto-kiosk.start "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start" 2>/dev/null || \
-cp /root/kiosk_boot.sh "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start" 2>/dev/null || true
-chmod +x "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start"
+mkdir -p "$TARGET_MNT/usr/local/bin"
+cp /usr/local/bin/homeauto-kiosk "$TARGET_MNT/usr/local/bin/homeauto-kiosk" 2>/dev/null || \
+cp /root/kiosk_boot.sh "$TARGET_MNT/usr/local/bin/homeauto-kiosk" 2>/dev/null || true
+chmod +x "$TARGET_MNT/usr/local/bin/homeauto-kiosk"
 
 # Inittab for automatic startup on tty1
 cat << 'EOF' > "$TARGET_MNT/etc/inittab"
@@ -262,7 +263,7 @@ cat << 'EOF' > "$TARGET_MNT/etc/inittab"
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default
 
-tty1::respawn:/bin/sh /etc/local.d/00-homeauto-kiosk.start
+tty1::respawn:/bin/sh /usr/local/bin/homeauto-kiosk
 tty2::respawn:/sbin/getty 38400 tty2
 
 ::ctrlaltdel:/sbin/reboot
