@@ -3,7 +3,7 @@ set -e
 
 # ==========================================================
 # HomeAuto Netboot (PXE) Server Installer & Configurator
-# Compatible with: Debian / Ubuntu / Proxmox Host / Proxmox LXC
+# Compatible with: Debian / Ubuntu / Fedora / Proxmox Host / Proxmox LXC
 # ==========================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,8 +65,17 @@ esac
 
 # 3. Install Required Packages
 echo "==> Installing dnsmasq, nginx, curl, wget, tar..."
-$SUDO apt-get update -y
-$SUDO apt-get install -y dnsmasq nginx curl wget tar ca-certificates ipxe
+if command -v apt-get >/dev/null 2>&1; then
+  $SUDO apt-get update -y
+  $SUDO apt-get install -y dnsmasq nginx curl wget tar ca-certificates ipxe
+elif command -v dnf >/dev/null 2>&1; then
+  $SUDO dnf install -y dnsmasq nginx curl wget tar ca-certificates
+  # iPXE binaries are optional; the script downloads them if the package is unavailable
+  $SUDO dnf install -y ipxe-bootimgs-x86 2>/dev/null || $SUDO dnf install -y ipxe-bootimgs 2>/dev/null || true
+else
+  echo "Error: Unsupported distribution (neither apt-get nor dnf found)."
+  exit 1
+fi
 
 # 4. Set up Directories
 TFTP_DIR="/srv/tftp"
@@ -78,6 +87,8 @@ echo "==> Setting up iPXE bootloader binaries..."
 # Legacy BIOS iPXE
 if [ -f "/usr/lib/ipxe/undionly.kpxe" ]; then
   $SUDO cp "/usr/lib/ipxe/undionly.kpxe" "$TFTP_DIR/undionly.kpxe"
+elif [ -f "/usr/share/ipxe/undionly.kpxe" ]; then
+  $SUDO cp "/usr/share/ipxe/undionly.kpxe" "$TFTP_DIR/undionly.kpxe"
 else
   echo "Downloading undionly.kpxe..."
   $SUDO wget -q -O "$TFTP_DIR/undionly.kpxe" "http://boot.ipxe.org/undionly.kpxe" || true
@@ -88,6 +99,10 @@ if [ -f "/usr/lib/ipxe/ipxe.efi" ]; then
   $SUDO cp "/usr/lib/ipxe/ipxe.efi" "$TFTP_DIR/ipxe.efi"
 elif [ -f "/usr/lib/ipxe/ipxe-x86_64.efi" ]; then
   $SUDO cp "/usr/lib/ipxe/ipxe-x86_64.efi" "$TFTP_DIR/ipxe.efi"
+elif [ -f "/usr/share/ipxe/ipxe-x86_64.efi" ]; then
+  $SUDO cp "/usr/share/ipxe/ipxe-x86_64.efi" "$TFTP_DIR/ipxe.efi"
+elif [ -f "/usr/share/ipxe/ipxe.efi" ]; then
+  $SUDO cp "/usr/share/ipxe/ipxe.efi" "$TFTP_DIR/ipxe.efi"
 else
   echo "Downloading ipxe.efi..."
   $SUDO wget -q -O "$TFTP_DIR/ipxe.efi" "http://boot.ipxe.org/ipxe.efi" || true
@@ -228,6 +243,13 @@ NGINX_CONF="/etc/nginx/sites-available/default"
 if [ -f "$NGINX_CONF" ]; then
   # Ensure /var/www/html is served and directory listing or static files are enabled
   $SUDO systemctl reload nginx 2>/dev/null || $SUDO systemctl restart nginx 2>/dev/null || true
+elif [ -d "/etc/nginx/default.d" ]; then
+  # Fedora/RHEL: default server root is /usr/share/nginx/html, so expose /alpine/ explicitly
+  cat << EOF | $SUDO tee /etc/nginx/default.d/homeauto-pxe.conf >/dev/null
+location /alpine/ {
+    alias ${HTTP_DIR}/;
+}
+EOF
 fi
 
 # 11. Restart and Enable Services
