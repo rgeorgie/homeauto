@@ -152,6 +152,14 @@ if [ "$DISABLE_GPU" = "1" ]; then
   GPU_FLAGS="--disable-gpu"
 fi
 
+# No window manager runs in this X session, so --kiosk cannot make the window fullscreen:
+# size Chromium to the current screen resolution explicitly.
+SCREEN_RES=$(xrandr 2>/dev/null | awk '/\*/ {print $1; exit}')
+WIN_FLAGS=""
+if [ -n "$SCREEN_RES" ]; then
+  WIN_FLAGS="--window-position=0,0 --window-size=${SCREEN_RES%x*},${SCREEN_RES#*x}"
+fi
+
 # Supervisor loop: restart Chromium if it crashes or closes
 while true; do
   echo "Launching Chromium Touch Kiosk pointing to ${KIOSK_URL}..."
@@ -159,6 +167,7 @@ while true; do
   chromium-browser \
     --no-sandbox \
     --kiosk \
+    $WIN_FLAGS \
     --noerrdialogs \
     --disable-infobars \
     --autoplay-policy=no-user-gesture-required \
