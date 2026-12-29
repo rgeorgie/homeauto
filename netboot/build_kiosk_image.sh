@@ -124,7 +124,16 @@ mkdir -p "$BUILD_DIR/etc/runlevels/boot"
 mkdir -p "$BUILD_DIR/etc/runlevels/sysinit"
 
 # Enable essential boot services
-ln -sf /etc/init.d/udev "$BUILD_DIR/etc/runlevels/sysinit/udev" 2>/dev/null || true
+# Alpine's initramfs only adds its default services (modloop, modules, hostname, ...) when the
+# apkovl has no say or contains /etc/.default_boot_services. We use udev instead of mdev, so
+# enable the needed ones explicitly. modloop mounts modloop-lts (kernel modules) from the
+# modloop= URL; without it modules such as sd_mod/usb_storage cannot be loaded.
+for svc in devfs dmesg modloop udev udev-trigger; do
+  ln -sf "/etc/init.d/$svc" "$BUILD_DIR/etc/runlevels/sysinit/$svc"
+done
+for svc in modules sysctl hostname bootmisc syslog; do
+  ln -sf "/etc/init.d/$svc" "$BUILD_DIR/etc/runlevels/boot/$svc"
+done
 ln -sf /etc/init.d/networking "$BUILD_DIR/etc/runlevels/boot/networking" 2>/dev/null || true
 ln -sf /etc/init.d/local "$BUILD_DIR/etc/runlevels/default/local" 2>/dev/null || true
 ln -sf /etc/init.d/dbus "$BUILD_DIR/etc/runlevels/default/dbus" 2>/dev/null || true
