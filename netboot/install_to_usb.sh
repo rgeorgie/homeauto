@@ -223,8 +223,17 @@ done
 
 # 4. Partition Target Device (GPT: 1MB BIOS boot + 256MB ESP + Remaining Root)
 # The BIOS boot partition is where GRUB embeds itself for legacy BIOS boot on a GPT disk.
+echo "==> Wiping ${CHOSEN_DEV} (old partition tables, filesystems and bootloaders)..."
+wipefs -a -f "${CHOSEN_DEV}" >/dev/null 2>&1 || true
+# First 300 MiB covers every old partition start (BIOS boot, EFI, old root superblocks)
+dd if=/dev/zero of="${CHOSEN_DEV}" bs=1M count=300 status=none conv=fsync
+# Last 10 MiB holds the backup GPT header of any earlier install
+DEV_SECTORS=$(blockdev --getsz "${CHOSEN_DEV}" 2>/dev/null || echo 0)
+if [ "$DEV_SECTORS" -gt 40960 ]; then
+  dd if=/dev/zero of="${CHOSEN_DEV}" bs=512 seek=$((DEV_SECTORS - 20480)) count=20480 status=none conv=fsync
+fi
+
 echo "==> Creating partition table on ${CHOSEN_DEV}..."
-dd if=/dev/zero of="${CHOSEN_DEV}" bs=1M count=10 status=none conv=fsync
 
 parted -s "${CHOSEN_DEV}" mklabel gpt
 parted -s "${CHOSEN_DEV}" mkpart '"BIOS"' 1MiB 2MiB
@@ -482,6 +491,7 @@ EOF
 
 # 12. Cleanup & Unmount
 echo "==> Finalizing installation and unmounting..."
+sync
 for fs in sys proc dev; do
   umount "$TARGET_MNT/$fs" 2>/dev/null || true
 done
