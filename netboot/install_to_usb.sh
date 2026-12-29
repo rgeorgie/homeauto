@@ -72,6 +72,16 @@ done
 if [ -z "$USB_DEVICES" ]; then
   echo ""
   echo "❌ No USB storage devices (>= 1GB) were detected."
+  echo "--- Diagnostics (send this output if the problem persists) ---"
+  echo "Kernel: $(uname -r)"
+  echo "Block devices: $(ls /sys/block 2>/dev/null | tr '\n' ' ')"
+  echo "USB devices:   $(ls /sys/bus/usb/devices 2>/dev/null | tr '\n' ' ')"
+  echo "Loaded USB/SCSI modules:"
+  lsmod 2>/dev/null | grep -Ei 'usb|uas|sd_mod|scsi|hci' || echo "  (none)"
+  echo "Modules dir: $(ls -d /lib/modules/"$(uname -r)" 2>&1)"
+  echo "Recent kernel messages (usb/scsi/sd):"
+  dmesg 2>/dev/null | grep -Ei 'usb|scsi|sd[a-z]' | tail -15
+  echo "---------------------------------------------------------------"
   echo "Please insert a USB flash drive or USB SSD and run: install_to_usb"
   exit 1
 fi
