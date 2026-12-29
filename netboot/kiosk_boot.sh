@@ -62,18 +62,28 @@ if command -v amixer >/dev/null 2>&1; then
 fi
 
 # 3. Wait for Network and HomeAuto Server to be online
+# Probe "/" (any HTTP response means the server is up); /api/status polls every
+# integration and can take longer than the probe timeout.
 echo "Waiting for HomeAuto server at ${SERVER_URL}..."
-MAX_TRIES=60
+MAX_TRIES=30
 TRIES=0
 ONLINE=0
 
 while [ $TRIES -lt $MAX_TRIES ]; do
-  if curl -s --max-time 2 "${SERVER_URL}/api/status" >/dev/null 2>&1; then
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -o /dev/null --max-time 5 "${SERVER_URL}/"
+    RC=$?
+  else
+    wget -q -T 5 -O /dev/null "${SERVER_URL}/" 2>/dev/null
+    RC=$?
+  fi
+  if [ $RC -eq 0 ]; then
     echo "✓ HomeAuto server is online and ready!"
     ONLINE=1
     break
   fi
   TRIES=$((TRIES + 1))
+  echo "  attempt ${TRIES}/${MAX_TRIES} failed (exit code ${RC}; curl: 7=refused, 28=timeout, 6=DNS lookup)"
   sleep 1
 done
 
