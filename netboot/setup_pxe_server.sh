@@ -64,14 +64,13 @@ case "$dhcp_choice" in
 esac
 
 # 3. Install Required Packages
-echo "==> Installing dnsmasq, nginx, curl, wget, tar..."
+echo "==> Installing dnsmasq, nginx, pxelinux, syslinux, curl, wget, tar..."
 if command -v apt-get >/dev/null 2>&1; then
   $SUDO apt-get update -y
-  $SUDO apt-get install -y dnsmasq nginx curl wget tar ca-certificates ipxe
+  $SUDO apt-get install -y dnsmasq nginx pxelinux syslinux-common curl wget tar ca-certificates ipxe || \
+  $SUDO apt-get install -y dnsmasq nginx curl wget tar ca-certificates
 elif command -v dnf >/dev/null 2>&1; then
-  $SUDO dnf install -y dnsmasq nginx curl wget tar ca-certificates
-  # iPXE binaries are optional; the script downloads them if the package is unavailable
-  $SUDO dnf install -y ipxe-bootimgs-x86 2>/dev/null || $SUDO dnf install -y ipxe-bootimgs 2>/dev/null || true
+  $SUDO dnf install -y dnsmasq nginx syslinux syslinux-tftpboot curl wget tar ca-certificates || true
 else
   echo "Error: Unsupported distribution (neither apt-get nor dnf found)."
   exit 1
@@ -80,20 +79,52 @@ fi
 # 4. Set up Directories
 TFTP_DIR="/srv/tftp"
 HTTP_DIR="/var/www/html/alpine"
-$SUDO mkdir -p "$TFTP_DIR" "$HTTP_DIR"
+$SUDO mkdir -p "$TFTP_DIR/alpine" "$TFTP_DIR/pxelinux.cfg" "$HTTP_DIR"
 
-# 5. Fetch or Link iPXE Bootloaders (UEFI & Legacy BIOS)
-echo "==> Setting up iPXE bootloader binaries (including Realtek drivers)..."
+# 5. Set up Legacy BIOS Bootloader (PXELINUX - 100% Realtek UNDI Compatible)
+echo "==> Setting up PXELINUX for Legacy BIOS clients..."
 
-# Download ipxe.kpxe (full driver build, avoids Realtek UNDI bugs) and undionly.kpxe
-echo "    Fetching ipxe.kpxe (native drivers)..."
-$SUDO wget -q -O "$TFTP_DIR/ipxe.kpxe" "http://boot.ipxe.org/ipxe.kpxe" || true
-$SUDO wget -q -O "$TFTP_DIR/undionly.kpxe" "http://boot.ipxe.org/undionly.kpxe" || true
-$SUDO wget -q -O "$TFTP_DIR/undionly.kkpxe" "http://boot.ipxe.org/undionly.kkpxe" || true
+# Copy pxelinux.0
+for src in /usr/lib/PXELINUX/pxelinux.0 /usr/lib/syslinux/modules/bios/lpxelinux.0 /usr/lib/syslinux/pxelinux.0 /usr/share/syslinux/pxelinux.0; do
+  if [ -f "$src" ]; then
+    $SUDO cp "$src" "$TFTP_DIR/pxelinux.0"
+    break
+  fi
+done
 
-# UEFI x86_64 iPXE
-echo "    Fetching ipxe.efi (UEFI x86_64)..."
+# Copy Syslinux C32 modules
+for mod_dir in /usr/lib/syslinux/modules/bios /usr/lib/syslinux /usr/share/syslinux; do
+  if [ -d "$mod_dir" ]; then
+    for c32 in ldlinux.c32 menu.c32 libutil.c32 libcom32.c32 reboot.c32 poweroff.c32 vesamenu.c32; do
+      if [ -f "$mod_dir/$c32" ]; then
+        $SUDO cp "$mod_dir/$c32" "$TFTP_DIR/$c32" 2>/dev/null || true
+      fi
+    done
+    break
+  fi
+done
+
+# If syslinux files not found locally, download reliable prebuilt PXELINUX binaries
+if [ ! -f "$TFTP_DIR/pxelinux.0" ] || [ ! -f "$TFTP_DIR/ldlinux.c32" ]; then
+  echo "    Downloading PXELINUX core files..."
+  SYSLINUX_URL="https://mirrors.edge.kernel.org/pub/linux/utils/boot/syslinux/syslinux-6.03.tar.gz"
+  TMP_SYS="$(mktemp -d)"
+  if wget -q -O "$TMP_SYS/syslinux.tar.gz" "$SYSLINUX_URL"; then
+    tar -xzf "$TMP_SYS/syslinux.tar.gz" -C "$TMP_SYS"
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/core/pxelinux.0 "$TFTP_DIR/" 2>/dev/null || true
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/com32/elfiamk/ldlinux.c32 "$TFTP_DIR/" 2>/dev/null || \
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/com32/modules/*.c32 "$TFTP_DIR/" 2>/dev/null || true
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/com32/menu/*.c32 "$TFTP_DIR/" 2>/dev/null || true
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/com32/lib/*.c32 "$TFTP_DIR/" 2>/dev/null || true
+    $SUDO cp "$TMP_SYS"/syslinux-*/bios/com32/libutil/*.c32 "$TFTP_DIR/" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_SYS"
+fi
+
+# Set up UEFI iPXE
+echo "==> Setting up iPXE bootloader for UEFI clients..."
 $SUDO wget -q -O "$TFTP_DIR/ipxe.efi" "http://boot.ipxe.org/ipxe.efi" || true
+$SUDO wget -q -O "$TFTP_DIR/ipxe.kpxe" "http://boot.ipxe.org/ipxe.kpxe" || true
 
 # 6. Download Alpine Linux Netboot Files (x86_64)
 ALPINE_VERSION="v3.20"
@@ -109,7 +140,43 @@ for file in vmlinuz-lts initramfs-lts modloop-lts; do
   fi
 done
 
-# 7. Generate iPXE Boot Script
+# Copy kernel & initramfs to TFTP for PXELINUX
+$SUDO cp "$HTTP_DIR/vmlinuz-lts" "$TFTP_DIR/alpine/vmlinuz-lts"
+$SUDO cp "$HTTP_DIR/initramfs-lts" "$TFTP_DIR/alpine/initramfs-lts"
+
+# 7. Generate PXELINUX Menu (Legacy BIOS)
+echo "==> Generating PXELINUX configuration (pxelinux.cfg/default)..."
+cat << EOF | $SUDO tee "$TFTP_DIR/pxelinux.cfg/default" >/dev/null
+DEFAULT menu.c32
+PROMPT 0
+TIMEOUT 50
+ONTIMEOUT live
+
+MENU TITLE 🏡 HomeAuto 15" Touchscreen Kiosk (Legacy BIOS Netboot)
+
+LABEL live
+    MENU LABEL 1. ^Run Live Kiosk in RAM (Diskless)
+    MENU DEFAULT
+    KERNEL alpine/vmlinuz-lts
+    INITRD alpine/initramfs-lts
+    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz console=tty0 quiet
+
+LABEL install_usb
+    MENU LABEL 2. ^Install Kiosk to USB Storage / Disk
+    KERNEL alpine/vmlinuz-lts
+    INITRD alpine/initramfs-lts
+    APPEND alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=http://${PXE_SERVER_IP}/alpine/modloop-lts apkovl=http://${PXE_SERVER_IP}/alpine/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 quiet
+
+LABEL reboot
+    MENU LABEL 3. ^Reboot System
+    COM32 reboot.c32
+
+LABEL poweroff
+    MENU LABEL 4. ^Power Off
+    COM32 poweroff.c32
+EOF
+
+# 8. Generate iPXE Boot Script (UEFI)
 echo "==> Generating iPXE boot script (boot.ipxe)..."
 cat << EOF | $SUDO tee "$HTTP_DIR/boot.ipxe" >/dev/null
 #!ipxe
@@ -191,16 +258,15 @@ dhcp-option=tag:ipxe,67,http://${PXE_SERVER_IP}/alpine/boot.ipxe
 # 2. If UEFI x86_64 -> chainload ipxe.efi via TFTP
 dhcp-boot=tag:efi-x86_64,ipxe.efi,,${PXE_SERVER_IP}
 
-# 3. If Legacy BIOS -> chainload ipxe.kpxe (includes native Realtek drivers) via TFTP
-dhcp-boot=tag:bios,ipxe.kpxe,,${PXE_SERVER_IP}
+# 3. If Legacy BIOS -> boot pxelinux.0 directly via TFTP
+dhcp-boot=tag:bios,pxelinux.0,,${PXE_SERVER_IP}
 
 # Default fallback
-dhcp-boot=ipxe.kpxe,,${PXE_SERVER_IP}
+dhcp-boot=pxelinux.0,,${PXE_SERVER_IP}
 
 # ProxyDHCP service entries
-pxe-service=tag:!ipxe,x86PC,"Boot HomeAuto Kiosk (BIOS)",ipxe.kpxe
+pxe-service=tag:!ipxe,x86PC,"Boot HomeAuto Kiosk (Legacy BIOS)",pxelinux.0
 pxe-service=tag:!ipxe,x86-64_EFI,"Boot HomeAuto Kiosk (UEFI)",ipxe.efi
-pxe-service=tag:ipxe,x86PC,"Boot HomeAuto iPXE",http://${PXE_SERVER_IP}/alpine/boot.ipxe
 pxe-service=tag:ipxe,x86-64_EFI,"Boot HomeAuto iPXE",http://${PXE_SERVER_IP}/alpine/boot.ipxe
 EOF
     ;;
@@ -231,8 +297,8 @@ dhcp-userclass=set:ipxe,iPXE
 dhcp-boot=tag:ipxe,http://${PXE_SERVER_IP}/alpine/boot.ipxe
 dhcp-option=tag:ipxe,67,http://${PXE_SERVER_IP}/alpine/boot.ipxe
 dhcp-boot=tag:efi-x86_64,ipxe.efi,,${PXE_SERVER_IP}
-dhcp-boot=tag:bios,ipxe.kpxe,,${PXE_SERVER_IP}
-dhcp-boot=ipxe.kpxe,,${PXE_SERVER_IP}
+dhcp-boot=tag:bios,pxelinux.0,,${PXE_SERVER_IP}
+dhcp-boot=pxelinux.0,,${PXE_SERVER_IP}
 EOF
     ;;
 

@@ -20,7 +20,7 @@ This directory provides scripts to turn any x86 / x86_64 thin client (HP T620/T6
 
 ## 📁 Files
 
-- [`setup_pxe_server.sh`](setup_pxe_server.sh:1) — Automated installer for the PXE server (dnsmasq, nginx, TFTP, iPXE binaries, and Alpine Netboot assets).
+- [`setup_pxe_server.sh`](setup_pxe_server.sh:1) — Automated installer for the PXE server (dnsmasq, nginx, TFTP, PXELINUX for Legacy BIOS, iPXE for UEFI, and Alpine Netboot assets).
 - [`build_kiosk_image.sh`](build_kiosk_image.sh:1) — Builds the diskless Alpine Linux RAM overlay package (`homeauto-kiosk.apkovl.tar.gz`).
 - [`kiosk_boot.sh`](kiosk_boot.sh:1) — Client-side runtime script loaded inside RAM on boot. Initializes sound, display, touchscreen drivers, and supervises Chromium in fullscreen kiosk mode.
 - [`install_to_usb.sh`](install_to_usb.sh:1) — Installs the complete standalone bootable Kiosk OS onto an attached USB drive/disk (can be launched via PXE boot menu or command line).
@@ -56,13 +56,18 @@ If you plug a USB flash drive or USB SSD into the thin client and boot over PXE:
 
 ---
 
-## 🖥️ Thin Client BIOS / UEFI Configuration
+## 🖥️ Thin Client Boot Compatibility (Legacy BIOS & UEFI)
 
-1. Power on the thin client and press `F12`, `F10`, `Del`, or `F2` to enter BIOS/UEFI setup.
+The netboot server supports both boot modes out of the box:
+
+- **Legacy BIOS (Realtek / Intel PXE ROMs)**: Uses **PXELINUX** (`pxelinux.0`). It boots directly using the BIOS network stack without secondary DHCP requests, avoiding Realtek UNDI firmware driver conflicts.
+- **UEFI Mode (x86_64)**: Uses **iPXE** (`ipxe.efi`) with 64-bit UEFI network drivers.
+
+### Setup in BIOS:
+1. Power on the thin client and press `F12`, `F10`, `Del`, or `F2` to enter BIOS setup.
 2. Under **Boot Options**:
-   - Enable **Network Boot / PXE Boot**.
+   - Enable **Network Boot / PXE Boot** (either Legacy or UEFI mode works).
    - Move **Network Boot / IPv4 PXE** to the top of the boot order.
-   - Disable Secure Boot (or keep standard UEFI).
 3. Connect the thin client via Ethernet and power on.
 
 ---
