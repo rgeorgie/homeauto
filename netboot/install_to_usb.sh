@@ -21,29 +21,52 @@ echo "=========================================================="
 
 # 1. Discover USB Storage Devices
 echo "Scanning for connected USB storage drives..."
-USB_DEVICES=""
 
-for dev in /sys/block/sd* /sys/block/nvme*n1; do
-  [ -e "$dev" ] || continue
-  DEV_NAME=$(basename "$dev")
-  DEV_PATH="/dev/$DEV_NAME"
+# The diskless netboot image does not autoload USB storage drivers, so load them
+# explicitly and trigger a device rescan before looking for drives.
+for mod in xhci_pci ehci_pci ohci_pci uhci_hcd usb_storage uas sd_mod; do
+  modprobe "$mod" 2>/dev/null || true
+done
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm trigger 2>/dev/null || true
+  udevadm settle --timeout=10 2>/dev/null || true
+elif command -v mdev >/dev/null 2>&1; then
+  mdev -s 2>/dev/null || true
+fi
 
-  # Check if removable or on USB bus
-  IS_USB=0
-  if readlink -f "$dev" | grep -qi 'usb'; then
-    IS_USB=1
-  elif [ -f "$dev/removable" ] && [ "$(cat "$dev/removable")" = "1" ]; then
-    IS_USB=1
-  fi
+scan_usb() {
+  USB_DEVICES=""
+  for dev in /sys/block/sd* /sys/block/nvme*n1; do
+    [ -e "$dev" ] || continue
+    DEV_NAME=$(basename "$dev")
+    DEV_PATH="/dev/$DEV_NAME"
 
-  if [ "$IS_USB" -eq 1 ]; then
-    SIZE_SECTORS=$(cat "$dev/size" 2>/dev/null || echo 0)
-    SIZE_GB=$((SIZE_SECTORS / 2097152))
-    MODEL=$(cat "$dev/device/model" 2>/dev/null | tr -s ' ' || echo "USB Drive")
-    if [ "$SIZE_GB" -ge 1 ]; then
-      USB_DEVICES="${USB_DEVICES}${DEV_PATH}:${MODEL}:${SIZE_GB}GB\n"
+    # Check if removable or on USB bus
+    IS_USB=0
+    if readlink -f "$dev" | grep -qi 'usb'; then
+      IS_USB=1
+    elif [ -f "$dev/removable" ] && [ "$(cat "$dev/removable")" = "1" ]; then
+      IS_USB=1
     fi
-  fi
+
+    if [ "$IS_USB" -eq 1 ]; then
+      SIZE_SECTORS=$(cat "$dev/size" 2>/dev/null || echo 0)
+      SIZE_GB=$((SIZE_SECTORS / 2097152))
+      MODEL=$(cat "$dev/device/model" 2>/dev/null | tr -s ' ' || echo "USB Drive")
+      if [ "$SIZE_GB" -ge 1 ]; then
+        USB_DEVICES="${USB_DEVICES}${DEV_PATH}:${MODEL}:${SIZE_GB}GB\n"
+      fi
+    fi
+  done
+}
+
+# USB drives can take several seconds to enumerate; retry before giving up
+TRIES=0
+scan_usb
+while [ -z "$USB_DEVICES" ] && [ "$TRIES" -lt 10 ]; do
+  TRIES=$((TRIES + 1))
+  sleep 1
+  scan_usb
 done
 
 if [ -z "$USB_DEVICES" ]; then
