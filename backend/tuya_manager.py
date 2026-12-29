@@ -140,6 +140,7 @@ def extract_tuya_climate_data(dps: Dict[str, Any], dev_type: str = "climate") ->
     humidity = None
     battery = None
     mode = None
+    mode_dps_key = None
 
     # --- Mode extraction ---
     for mode_key in ['2', '4', '104', '116', '118']:
@@ -147,6 +148,7 @@ def extract_tuya_climate_data(dps: Dict[str, Any], dev_type: str = "climate") ->
             m_val = dps[mode_key]
             if isinstance(m_val, str):
                 mode = m_val
+                mode_dps_key = mode_key
                 break
 
     is_sensor = '1' in dps and isinstance(dps['1'], (int, float)) and not isinstance(dps['1'], bool) and ('2' in dps or '3' in dps) and not ('16' in dps or '101' in dps or '103' in dps)
@@ -301,7 +303,8 @@ def extract_tuya_climate_data(dps: Dict[str, Any], dev_type: str = "climate") ->
         "current_dps_key": current_dps_key,
         "humidity": humidity,
         "battery": battery,
-        "mode": mode or "manual"
+        "mode": mode or "manual",
+        "mode_dps_key": mode_dps_key
     }
 
 
@@ -982,6 +985,7 @@ class TuyaManager:
             "humidity": climate_data["humidity"] if climate_data["humidity"] is not None else state.get("humidity"),
             "battery": climate_data["battery"] if climate_data["battery"] is not None else state.get("battery"),
             "mode": climate_data["mode"] or state.get("mode", "manual"),
+            "mode_dps_key": climate_data["mode_dps_key"] or state.get("mode_dps_key"),
             "dps": dps,
             "source": source,
             "error": None
@@ -1023,6 +1027,9 @@ class TuyaManager:
                     state["cloud_error"] = f"Tuya Cloud: {reason}" + (f" (code {bad['code']})" if bad and bad.get("code") else "")
                     return None
                 codes = {i["code"]: i.get("value") for i in plist if isinstance(i, dict) and i.get("code") and i.get("value") is not None}
+            # Thermostats / radiator valves: learn which control modes the device supports (once)
+            if state.get("type") == "climate" and "mode_options" not in state:
+                state["mode_options"] = self._fetch_mode_options(dev_id)
             # Air conditioners report the fan speed (windspeed) and radiator valves (TRV) the real heating state
             # (work_state) only through the thing-model properties
             extra = [c for c, wanted in (
@@ -1041,6 +1048,19 @@ class TuyaManager:
             return None
 
         return self._apply_cloud_codes(state, codes)
+
+    def _fetch_mode_options(self, dev_id: str) -> List[str]:
+        """Reads the values the device accepts for its 'mode' function from the Tuya Cloud (empty if unknown)."""
+        try:
+            res = self.cloud_api.get(f"/v1.0/devices/{dev_id}/specifications")
+            for fn in ((res or {}).get("result") or {}).get("functions") or []:
+                if isinstance(fn, dict) and fn.get("code") == "mode":
+                    values = fn.get("values")
+                    values = json.loads(values) if isinstance(values, str) else values
+                    return [str(v) for v in (values or {}).get("range", [])]
+        except Exception as e:
+            logger.debug(f"Could not read the mode options of {dev_id}: {e}")
+        return []
 
     def _apply_cloud_codes(self, state: Dict[str, Any], codes: Dict[str, Any]) -> Dict[str, Any]:
         """Turns Tuya Cloud code/value pairs (from a poll or a pushed message) into the device state."""
@@ -1099,6 +1119,8 @@ class TuyaManager:
             state["channels"] = extract_switch_channels(codes, cloud=True)
             if state["channels"]:
                 is_on = any(ch["is_on"] for ch in state["channels"])  # multi-line: on if any line is on, not just switch_1
+        if state.get("type") == "climate" and isinstance(codes.get("mode"), str):
+            state["mode"] = codes["mode"]  # thermostat / radiator valve control mode (manual, auto, ...)
         if (state.get("category") or "").lower() == "kt" or state.get("type") == "ac":
             # Air conditioner: working mode and fan speed (the current/target temperature are handled above)
             if isinstance(codes.get("mode"), str):
@@ -1588,6 +1610,48 @@ class TuyaManager:
                     self.device_states[dev_id]["dps"][str(target_key)] = val
             logger.info(f"Successfully updated target temperature for {dev_id} to {target_temp}°C")
 
+        return success
+
+    async def set_climate_mode(self, dev_id: str, mode: str) -> bool:
+        """Sets the control mode (e.g. manual / auto / temporary) of a thermostat or radiator valve."""
+        state = self.device_states.get(dev_id, {})
+        options = state.get("mode_options")
+        if options and mode not in options:
+            return False
+        dev = self.local_devices.get(dev_id)
+        dp = state.get("mode_dps_key") or "2"
+
+        def _send_local():
+            try:
+                res = dev.set_value(int(dp) if str(dp).isdigit() else dp, mode)
+                return not (isinstance(res, dict) and "Error" in res)
+            except Exception as e:
+                logger.error(f"Error setting mode for {dev_id}: {e}")
+                return False
+
+        def _send_cloud():
+            try:
+                res = self.cloud_api.post(f"/v1.0/devices/{dev_id}/commands", {"commands": [{"code": "mode", "value": mode}]})
+                return bool(res and res.get("success"))
+            except Exception as e:
+                logger.error(f"Error sending cloud mode command to {dev_id}: {e}")
+                return False
+
+        loop = asyncio.get_event_loop()
+        success = False
+        if dev:
+            success = await loop.run_in_executor(None, _send_local)
+        if not success and self.cloud_api:
+            success = await loop.run_in_executor(None, _send_cloud)
+
+        if success and dev_id in self.device_states:
+            st = self.device_states[dev_id]
+            st["mode"] = mode
+            st["online"] = True
+            if isinstance(st.get("cloud_codes"), dict):
+                st["cloud_codes"]["mode"] = mode
+            if isinstance(st.get("dps"), dict) and dev:
+                st["dps"][str(dp)] = mode
         return success
 
     async def set_ac_option(self, dev_id: str, option: str, value: str) -> bool:

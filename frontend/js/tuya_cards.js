@@ -483,6 +483,11 @@ function bindDeviceControls(devices) {
       btn.onclick = () => stepDeviceTemperature(dev.id, +0.5);
     });
 
+    // Thermostat / radiator valve control mode
+    document.querySelectorAll(`.climate-mode-btn[data-id="${dev.id}"]`).forEach(btn => {
+      btn.onclick = () => setClimateMode(dev.id, btn.dataset.mode);
+    });
+
     // Air conditioner mode / fan speed
     document.querySelectorAll(`.ac-option-btn[data-id="${dev.id}"]`).forEach(btn => {
       btn.onclick = () => setAcOption(dev.id, btn.dataset.option, btn.dataset.value);
@@ -677,6 +682,18 @@ function createDeviceCardHtml(dev) {
               return `<button class="device-toggle-btn ${heating ? 'is-on' : ''}" data-id="${dev.id}" style="width: auto; padding: 10px 18px; font-size: 14px;">${label}</button>`;
             })()}
           </div>
+
+          ${(() => {
+            // Control mode (manual / auto / temporary ...): the device's own list when known
+            const opts = (dev.mode_options && dev.mode_options.length) ? [...dev.mode_options] : ["manual", "auto", "temporary"];
+            if (dev.mode && !opts.includes(dev.mode)) opts.push(dev.mode);
+            const label = m => escapeHtml(m.charAt(0).toUpperCase() + m.slice(1).replace(/_/g, " "));
+            return `
+          <div style="font-size: 12px; color: var(--text-muted); margin-top: 14px;">Mode</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;">${opts.map(m => `
+            <button class="action-btn climate-mode-btn" data-id="${dev.id}" data-mode="${escapeHtml(m)}"
+              style="padding: 8px 12px; font-size: 13px; ${dev.mode === m ? "" : "background: rgba(255,255,255,0.08);"}">${label(m)}</button>`).join("")}</div>`;
+          })()}
 
           <!-- Target Desired Temperature Stepper -->
           <div style="margin-top: 14px;">
@@ -899,6 +916,27 @@ async function setDeviceTemperature(deviceId, targetTemp) {
     }
   } catch (e) {
     showToast("Failed to set temperature");
+  }
+}
+
+async function setClimateMode(deviceId, mode) {
+  try {
+    const res = await fetch(`/api/devices/${deviceId}/mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode })
+    });
+    if (res.ok) {
+      const dev = state.devices.find(d => d.id === deviceId);
+      if (dev) {
+        dev.mode = mode;
+        renderTuyaDevices(state.devices);
+      }
+    } else {
+      showToast("Failed to change control mode", 2000);
+    }
+  } catch (e) {
+    showToast("Network error communicating with device");
   }
 }
 
