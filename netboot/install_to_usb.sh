@@ -1,0 +1,275 @@
+#!/bin/sh
+set -e
+
+# ==========================================================
+# HomeAuto USB Installer (Runs via PXE Netboot or Local CLI)
+# Installs HomeAuto Kiosk OS onto a detected USB storage drive
+# ==========================================================
+
+CONFIG_FILE="/etc/homeauto-kiosk.conf"
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck source=/dev/null
+  . "$CONFIG_FILE"
+fi
+
+HOMEAUTO_SERVER="${HOMEAUTO_SERVER:-http://127.0.0.1:80}"
+
+echo "=========================================================="
+echo "💾 HomeAuto USB Kiosk Installer"
+echo "Target HomeAuto Server: ${HOMEAUTO_SERVER}"
+echo "=========================================================="
+
+# 1. Discover USB Storage Devices
+echo "Scanning for connected USB storage drives..."
+USB_DEVICES=""
+
+for dev in /sys/block/sd* /sys/block/nvme*n1; do
+  [ -e "$dev" ] || continue
+  DEV_NAME=$(basename "$dev")
+  DEV_PATH="/dev/$DEV_NAME"
+
+  # Check if removable or on USB bus
+  IS_USB=0
+  if readlink -f "$dev" | grep -qi 'usb'; then
+    IS_USB=1
+  elif [ -f "$dev/removable" ] && [ "$(cat "$dev/removable")" = "1" ]; then
+    IS_USB=1
+  fi
+
+  if [ "$IS_USB" -eq 1 ]; then
+    SIZE_SECTORS=$(cat "$dev/size" 2>/dev/null || echo 0)
+    SIZE_GB=$((SIZE_SECTORS / 2097152))
+    MODEL=$(cat "$dev/device/model" 2>/dev/null | tr -s ' ' || echo "USB Drive")
+    if [ "$SIZE_GB" -ge 1 ]; then
+      USB_DEVICES="${USB_DEVICES}${DEV_PATH}:${MODEL}:${SIZE_GB}GB\n"
+    fi
+  fi
+done
+
+if [ -z "$USB_DEVICES" ]; then
+  echo ""
+  echo "❌ No USB storage devices (>= 1GB) were detected."
+  echo "Please insert a USB flash drive or USB SSD and run: install_to_usb"
+  exit 1
+fi
+
+echo ""
+echo "Detected USB Storage Device(s):"
+echo "----------------------------------------------------------"
+printf "%b" "$USB_DEVICES" | nl -w2 -s') '
+echo "----------------------------------------------------------"
+
+# Select Target Device
+DEV_COUNT=$(printf "%b" "$USB_DEVICES" | grep -c '/dev/')
+if [ "$DEV_COUNT" -eq 1 ]; then
+  CHOSEN_DEV=$(printf "%b" "$USB_DEVICES" | cut -d: -f1 | head -n1)
+  echo "Auto-selected single USB drive: ${CHOSEN_DEV}"
+else
+  read -r -p "Enter device path to install onto (e.g. /dev/sda or /dev/sdb): " CHOSEN_DEV
+fi
+
+if [ ! -b "$CHOSEN_DEV" ]; then
+  echo "❌ Error: $CHOSEN_DEV is not a valid block device."
+  exit 1
+fi
+
+echo ""
+echo "⚠️  WARNING: ALL DATA ON ${CHOSEN_DEV} WILL BE COMPLETELY ERASED!"
+echo "Target: ${CHOSEN_DEV}"
+read -r -p "Are you sure you want to proceed? (yes/no): " confirm
+if [ "$confirm" != "yes" ] && [ "$confirm" != "y" ]; then
+  echo "Installation aborted."
+  exit 0
+fi
+
+# 2. Install Required Partition & Filesystem Tools if missing
+echo "==> Ensuring partition and filesystem utilities are installed..."
+apk add --no-cache e2fsprogs dosfstools parted util-linux grub-efi grub-bios sfdisk >/dev/null 2>&1 || true
+
+# 3. Unmount existing partitions on target device
+echo "==> Unmounting existing partitions on ${CHOSEN_DEV}..."
+for part in "${CHOSEN_DEV}"* [0-9]; do
+  if [ -b "$part" ]; then
+    umount "$part" 2>/dev/null || true
+  fi
+done
+
+# 4. Partition Target Device (GPT: 256MB ESP + Remaining Root)
+echo "==> Creating partition table on ${CHOSEN_DEV}..."
+dd if=/dev/zero of="${CHOSEN_DEV}" bs=1M count=10 status=none conv=fsync
+
+parted -s "${CHOSEN_DEV}" mklabel gpt
+parted -s "${CHOSEN_DEV}" mkpart '"ESP"' fat32 1MiB 257MiB
+parted -s "${CHOSEN_DEV}" set 1 esp on
+parted -s "${CHOSEN_DEV}" set 1 boot on
+parted -s "${CHOSEN_DEV}" mkpart '"root"' ext4 257MiB 100%
+
+# Refresh partition table
+partprobe "${CHOSEN_DEV}" 2>/dev/null || true
+sleep 2
+
+# Determine partition paths (handles both /dev/sda1 and /dev/nvme0n1p1)
+if [ -b "${CHOSEN_DEV}p1" ]; then
+  PART_BOOT="${CHOSEN_DEV}p1"
+  PART_ROOT="${CHOSEN_DEV}p2"
+elif [ -b "${CHOSEN_DEV}1" ]; then
+  PART_BOOT="${CHOSEN_DEV}1"
+  PART_ROOT="${CHOSEN_DEV}2"
+else
+  echo "❌ Error: Partitions not found after creation."
+  exit 1
+fi
+
+# 5. Format Partitions
+echo "==> Formatting ${PART_BOOT} as FAT32 (EFI)..."
+mkfs.vfat -F32 -n "EFI-BOOT" "${PART_BOOT}"
+
+echo "==> Formatting ${PART_ROOT} as ext4 (RootFS)..."
+mkfs.ext4 -F -L "homeauto-root" "${PART_ROOT}"
+
+# 6. Mount Target Root
+TARGET_MNT="/mnt/usb-target"
+mkdir -p "$TARGET_MNT"
+mount "${PART_ROOT}" "$TARGET_MNT"
+mkdir -p "$TARGET_MNT/boot/efi"
+mount "${PART_BOOT}" "$TARGET_MNT/boot/efi"
+
+# 7. Install Alpine Linux Base & Kiosk Packages
+echo "==> Installing Alpine Linux Base and Kiosk packages onto USB..."
+mkdir -p "$TARGET_MNT/etc/apk"
+cat << 'EOF' > "$TARGET_MNT/etc/apk/repositories"
+https://dl-cdn.alpinelinux.org/alpine/v3.20/main
+https://dl-cdn.alpinelinux.org/alpine/v3.20/community
+EOF
+
+apk --root "$TARGET_MNT" --initdb --update-cache add \
+  alpine-base \
+  linux-lts \
+  grub-efi \
+  grub-bios \
+  xorg-server \
+  xf86-video-intel \
+  xf86-video-modesetting \
+  xf86-video-fbdev \
+  xf86-video-vesa \
+  xf86-video-amdgpu \
+  xf86-video-ati \
+  xf86-input-libinput \
+  xf86-input-evdev \
+  xinit \
+  xrandr \
+  xset \
+  xinput \
+  chromium \
+  unclutter-xfixes \
+  font-noto \
+  font-dejavu \
+  eudev \
+  eudev-libs \
+  dbus \
+  alsa-utils \
+  alsa-lib \
+  dhcpcd \
+  curl \
+  ca-certificates \
+  jq \
+  tzdata
+
+# 8. Configure fstab
+ROOT_UUID=$(blkid -s UUID -o value "${PART_ROOT}" 2>/dev/null || echo "")
+BOOT_UUID=$(blkid -s UUID -o value "${PART_BOOT}" 2>/dev/null || echo "")
+
+cat << EOF > "$TARGET_MNT/etc/fstab"
+UUID=${ROOT_UUID}  /          ext4    defaults,noatime,errors=remount-ro 0 1
+UUID=${BOOT_UUID}  /boot/efi  vfat    defaults                           0 2
+EOF
+
+# 9. Configure Network & Hostname
+echo "homeauto-kiosk" > "$TARGET_MNT/etc/hostname"
+cat << 'EOF' > "$TARGET_MNT/etc/network/interfaces"
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+
+# 10. Copy Kiosk Configuration & Autostart Scripts
+cat << EOF > "$TARGET_MNT/etc/homeauto-kiosk.conf"
+HOMEAUTO_SERVER="${HOMEAUTO_SERVER}"
+TOUCHSCREEN_TRANSFORMATION=""
+DISABLE_GPU=0
+EOF
+
+cp /etc/local.d/00-homeauto-kiosk.start "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start" 2>/dev/null || \
+cp /root/kiosk_boot.sh "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start" 2>/dev/null || true
+chmod +x "$TARGET_MNT/etc/local.d/00-homeauto-kiosk.start"
+
+# Inittab for automatic startup on tty1
+cat << 'EOF' > "$TARGET_MNT/etc/inittab"
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+tty1::respawn:/bin/sh /etc/local.d/00-homeauto-kiosk.start
+tty2::respawn:/sbin/getty 38400 tty2
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown
+EOF
+
+# Enable runlevel services
+for svc in udev; do
+  ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/sysinit/$svc" 2>/dev/null || true
+done
+for svc in networking; do
+  ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/boot/$svc" 2>/dev/null || true
+done
+for svc in local dbus alsa; do
+  ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/default/$svc" 2>/dev/null || true
+done
+
+# 11. Install GRUB Bootloader for both UEFI and Legacy BIOS
+echo "==> Installing GRUB bootloader on ${CHOSEN_DEV} (UEFI + BIOS)..."
+
+# Mount virtual filesystems for chroot
+for fs in dev proc sys; do
+  mount --bind "/$fs" "$TARGET_MNT/$fs"
+done
+
+# Install GRUB EFI (Removable fallback boot path for thin clients)
+chroot "$TARGET_MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=BOOT --removable --no-nvram 2>/dev/null || true
+
+# Install GRUB Legacy BIOS (MBR)
+chroot "$TARGET_MNT" grub-install --target=i386-pc "${CHOSEN_DEV}" 2>/dev/null || true
+
+# Generate grub.cfg
+cat << 'EOF' > "$TARGET_MNT/boot/grub/grub.cfg"
+set default=0
+set timeout=2
+
+menuentry "HomeAuto Touchscreen Kiosk" {
+    search --no-floppy --label --set=root homeauto-root
+    linux /boot/vmlinuz-lts root=LABEL=homeauto-root modules=ext4 quiet console=tty0
+    initrd /boot/initramfs-lts
+}
+EOF
+
+# 12. Cleanup & Unmount
+echo "==> Finalizing installation and unmounting..."
+for fs in sys proc dev; do
+  umount "$TARGET_MNT/$fs" 2>/dev/null || true
+done
+umount "$TARGET_MNT/boot/efi" 2>/dev/null || true
+umount "$TARGET_MNT" 2>/dev/null || true
+
+echo ""
+echo "=========================================================="
+echo "🎉 HomeAuto Kiosk installed successfully onto ${CHOSEN_DEV}!"
+echo "=========================================================="
+echo "Next Steps:"
+echo "  1. You can now reboot the thin client."
+echo "  2. In BIOS/UEFI, set the USB drive as the 1st Boot Device."
+echo "  3. The thin client will boot directly from this USB drive and"
+echo "     automatically display HomeAuto at ${HOMEAUTO_SERVER}"
+echo "=========================================================="

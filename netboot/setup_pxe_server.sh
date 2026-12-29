@@ -128,14 +128,34 @@ cat << EOF | $SUDO tee "$HTTP_DIR/boot.ipxe" >/dev/null
 #!ipxe
 set base-url http://${PXE_SERVER_IP}/alpine
 
-echo ==========================================================
-echo 🏡 Booting HomeAuto Kiosk Client from http://${PXE_SERVER_IP}
-echo Target Server: ${HOMEAUTO_SERVER}
-echo ==========================================================
+# Boot Menu
+menu 🏡 HomeAuto 15" Touchscreen Kiosk - Network Boot
+item --gap --             ------------------------- Boot Options -------------------------
+item --default live       1. 🚀 Run Live Kiosk in RAM (Diskless)
+item install_usb          2. 💾 Install Kiosk to USB Storage / Disk
+item --gap --             ------------------------- Management ---------------------------
+item reboot               3. 🔄 Reboot System
+item poweroff             4. ⏻ Power Off
 
+choose --timeout 5000 --default live target && goto \${target}
+
+:live
+echo Booting Live Kiosk into RAM...
 kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz console=tty0 quiet
 initrd \${base-url}/initramfs-lts
 boot
+
+:install_usb
+echo Booting USB Installer...
+kernel \${base-url}/vmlinuz-lts alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VERSION}/main/ modloop=\${base-url}/modloop-lts apkovl=\${base-url}/homeauto-kiosk.apkovl.tar.gz homeauto_action=install_usb console=tty0 quiet
+initrd \${base-url}/initramfs-lts
+boot
+
+:reboot
+reboot
+
+:poweroff
+poweroff
 EOF
 
 # Copy boot.ipxe to TFTP root as well

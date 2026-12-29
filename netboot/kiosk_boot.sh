@@ -24,6 +24,19 @@ echo "🏡 HomeAuto 15\" Touchscreen Kiosk (Netboot Diskless)"
 echo "Target Server: ${SERVER_URL}"
 echo "=========================================================="
 
+# Check if USB installation was requested via boot parameter (e.g. from iPXE menu)
+CMDLINE=$(cat /proc/cmdline 2>/dev/null || echo "")
+if echo "$CMDLINE" | grep -Eq 'homeauto_action=install_usb|install_usb=1|homeauto_install=1'; then
+  echo "==> USB Installation requested via kernel boot parameters..."
+  if [ -x "/usr/local/bin/install_to_usb" ]; then
+    /usr/local/bin/install_to_usb
+    echo "Press Enter to reboot..."
+    read -r _
+    reboot
+    exit 0
+  fi
+fi
+
 # 1. Unmute and initialize ALSA audio
 if command -v amixer >/dev/null 2>&1; then
   amixer -q set Master 100% unmute 2>/dev/null || true

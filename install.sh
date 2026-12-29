@@ -28,6 +28,55 @@ print_header() {
   echo "=========================================================="
 }
 
+check_and_setup_usb_target() {
+  local target_usb="${USB_INSTALL_TARGET:-}"
+
+  # Auto-detect available mounted USB storage devices if not explicitly specified
+  if [ -z "$target_usb" ] && command -v lsblk >/dev/null 2>&1; then
+    target_usb="$(lsblk -rpo NAME,TRAN,MOUNTPOINT,SIZE,MODEL 2>/dev/null | awk '$2=="usb" && $3!="" {print $3}' | grep -v '^/boot' | head -n1 || true)"
+  fi
+
+  # Fallback search in /media, /run/media, /mnt
+  if [ -z "$target_usb" ]; then
+    for p in /media/*/* /run/media/*/* /mnt/*; do
+      if [ -d "$p" ] && [ "$p" != "/mnt/*" ]; then
+        target_usb="$p"
+        break
+      fi
+    done
+  fi
+
+  if [ -n "$target_usb" ]; then
+    local use_usb="no"
+    if [ -n "$USB_FLAG_ENABLED" ]; then
+      use_usb="yes"
+    elif [ -t 0 ] && [ -z "$NON_INTERACTIVE" ]; then
+      echo ""
+      echo "💾 USB Storage Device Detected at: ${target_usb}"
+      read -r -p "Do you want to install HomeAuto onto this USB drive? [y/N]: " usb_ans
+      case "$usb_ans" in
+        [Yy]*) use_usb="yes" ;;
+      esac
+    fi
+
+    if [ "$use_usb" = "yes" ]; then
+      local usb_dest="${target_usb}/homeauto"
+      echo "==> Preparing installation target on USB drive: ${usb_dest}..."
+      mkdir -p "$usb_dest"
+
+      if [ "$CURRENT_DIR" != "$usb_dest" ]; then
+        echo "==> Copying HomeAuto files to USB storage..."
+        cp -a "$CURRENT_DIR/." "$usb_dest/" 2>/dev/null || rsync -a --exclude 'venv' "$CURRENT_DIR/" "$usb_dest/" 2>/dev/null || true
+        if [ "$EUID" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+          chown -R "$USER_NAME:$USER_NAME" "$usb_dest" 2>/dev/null || true
+        fi
+        CURRENT_DIR="$usb_dest"
+      fi
+      echo "✓ Installation target set to USB: ${CURRENT_DIR}"
+    fi
+  fi
+}
+
 install_system_packages() {
   local packages=("$@")
   echo "==> Updating package lists & installing dependencies..."
@@ -475,6 +524,7 @@ EOF
 # Scenario Implementations
 
 run_scenario_server_only() {
+  check_and_setup_usb_target
   echo ""
   echo "📦 Installing Scenario 1: Headless Server Only (LXC / VM / Server)..."
   echo "----------------------------------------------------------"
@@ -517,6 +567,7 @@ run_scenario_server_only() {
 }
 
 run_scenario_kiosk_only() {
+  check_and_setup_usb_target
   local server_url="$1"
 
   echo ""
@@ -582,6 +633,7 @@ run_scenario_kiosk_only() {
 }
 
 run_scenario_all_in_one() {
+  check_and_setup_usb_target
   echo ""
   echo "🚀 Installing Scenario 3: All-in-One Standalone (Server + Kiosk on Raspberry Pi)..."
   echo "----------------------------------------------------------"
@@ -640,6 +692,13 @@ run_scenario_all_in_one() {
 # CLI Argument Parsing
 print_header
 
+# Check for USB flag in arguments
+for arg in "$@"; do
+  if [ "$arg" = "--usb" ]; then
+    USB_FLAG_ENABLED=1
+  fi
+done
+
 if [ "$1" = "--server" ] || [ "$1" = "-s" ] || [ "$1" = "1" ]; then
   run_scenario_server_only
   exit 0
@@ -649,13 +708,20 @@ elif [ "$1" = "--kiosk" ] || [ "$1" = "-k" ] || [ "$1" = "2" ]; then
 elif [ "$1" = "--all" ] || [ "$1" = "-a" ] || [ "$1" = "3" ]; then
   run_scenario_all_in_one
   exit 0
+elif [ "$1" = "--pxe" ] || [ "$1" = "--pxe-server" ] || [ "$1" = "4" ]; then
+  exec "$CURRENT_DIR/netboot/setup_pxe_server.sh" "$2" "$3"
+elif [ "$1" = "--usb-kiosk" ] || [ "$1" = "5" ]; then
+  exec "$CURRENT_DIR/netboot/install_to_usb.sh"
 elif [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-  echo "Usage: ./install.sh [OPTION] [SERVER_URL]"
+  echo "Usage: ./install.sh [OPTION] [SERVER_URL] [--usb]"
   echo ""
   echo "Options:"
   echo "  --server, -s, 1         Install Headless Server only (LXC / VM / Server)"
   echo "  --kiosk,  -k, 2 [URL]   Install Touchscreen Kiosk only (Raspberry Pi)"
   echo "  --all,    -a, 3         Install All-in-One Standalone (Server + Kiosk on Pi)"
+  echo "  --pxe,          4 [URL] Setup Network Boot (PXE) Server for Thin Clients"
+  echo "  --usb-kiosk,    5       Install Kiosk OS directly to an attached USB Drive"
+  echo "  --usb                   Automatically install onto detected USB storage"
   echo "  --help,   -h            Show this help message"
   echo ""
   echo "If no options are given, an interactive selection menu will be displayed."
@@ -679,11 +745,18 @@ echo "  3) 🚀 All-in-One Standalone (Server + Kiosk on Raspberry Pi)"
 echo "        • Installs both Backend Server and Local Touchscreen Display"
 echo "        • Configures Kodi, Bluetooth Audio, and Kiosk autostart"
 echo ""
-echo "  4) ❌ Exit"
+echo "  4) 🌐 Setup Network Boot (PXE) Server for Thin Clients"
+echo "        • Sets up PXE/TFTP/HTTP netboot to boot thin clients over LAN"
+echo "        • Supports Diskless RAM Boot & Direct USB Installation via PXE"
+echo ""
+echo "  5) 💾 Install Kiosk OS to USB Drive"
+echo "        • Formats and installs standalone bootable Kiosk OS to USB drive"
+echo ""
+echo "  6) ❌ Exit"
 echo ""
 
 while true; do
-  read -r -p "Enter choice [1-4]: " choice
+  read -r -p "Enter choice [1-6]: " choice
   case "$choice" in
     1)
       run_scenario_server_only
@@ -697,12 +770,18 @@ while true; do
       run_scenario_all_in_one
       break
       ;;
-    4|q|Q)
+    4)
+      exec "$CURRENT_DIR/netboot/setup_pxe_server.sh"
+      ;;
+    5)
+      exec "$CURRENT_DIR/netboot/install_to_usb.sh"
+      ;;
+    6|q|Q)
       echo "Installation cancelled."
       exit 0
       ;;
     *)
-      echo "Invalid choice. Please select 1, 2, 3, or 4."
+      echo "Invalid choice. Please select 1, 2, 3, 4, 5, or 6."
       ;;
   esac
 done

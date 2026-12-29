@@ -23,6 +23,7 @@ This directory provides scripts to turn any x86 / x86_64 thin client (HP T620/T6
 - [`setup_pxe_server.sh`](setup_pxe_server.sh:1) — Automated installer for the PXE server (dnsmasq, nginx, TFTP, iPXE binaries, and Alpine Netboot assets).
 - [`build_kiosk_image.sh`](build_kiosk_image.sh:1) — Builds the diskless Alpine Linux RAM overlay package (`homeauto-kiosk.apkovl.tar.gz`).
 - [`kiosk_boot.sh`](kiosk_boot.sh:1) — Client-side runtime script loaded inside RAM on boot. Initializes sound, display, touchscreen drivers, and supervises Chromium in fullscreen kiosk mode.
+- [`install_to_usb.sh`](install_to_usb.sh:1) — Installs the complete standalone bootable Kiosk OS onto an attached USB drive/disk (can be launched via PXE boot menu or command line).
 
 ---
 
@@ -39,6 +40,19 @@ sudo ./netboot/setup_pxe_server.sh http://<HOMEAUTO_SERVER_IP>:80
 1. **ProxyDHCP (Recommended)**: Coexists with your existing home router (ASUS, Fritz!Box, TP-Link, ISP router). No router DHCP modifications needed!
 2. **TFTP Only**: Use if you manage DHCP options on your router (pfSense, OPNsense, UniFi, OpenWrt, MikroTik).
 3. **Full DHCP**: Standalone DHCP server for isolated or dedicated kiosk networks.
+
+---
+
+## 💾 Installing via PXE onto a USB Drive / Local Disk
+
+If you plug a USB flash drive or USB SSD into the thin client and boot over PXE:
+
+1. When the iPXE boot menu appears, choose:
+   ```
+   2. 💾 Install Kiosk to USB Storage / Disk
+   ```
+2. The installer will auto-detect the USB storage drive (or prompt you to confirm the drive), partition it (FAT32 EFI + ext4 RootFS), install the Linux kernel, display drivers, and Chromium kiosk with your HomeAuto server URL.
+3. Once completed, you can set the thin client to boot from the USB drive without needing PXE on every boot!
 
 ---
 

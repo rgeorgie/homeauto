@@ -28,6 +28,7 @@ mkdir -p "$BUILD_DIR/etc/apk"
 mkdir -p "$BUILD_DIR/etc/local.d"
 mkdir -p "$BUILD_DIR/etc/network"
 mkdir -p "$BUILD_DIR/etc/init.d"
+mkdir -p "$BUILD_DIR/usr/local/bin"
 mkdir -p "$BUILD_DIR/root"
 
 # 2. Define APK packages to load into RAM
@@ -60,6 +61,13 @@ curl
 ca-certificates
 jq
 tzdata
+e2fsprogs
+dosfstools
+parted
+util-linux
+grub-efi
+grub-bios
+sfdisk
 EOF
 
 # 3. Configure Network Interfaces
@@ -100,6 +108,11 @@ EOF
 cp "$SCRIPT_DIR/kiosk_boot.sh" "$BUILD_DIR/etc/local.d/00-homeauto-kiosk.start"
 chmod +x "$BUILD_DIR/etc/local.d/00-homeauto-kiosk.start"
 
+# 8. Copy USB installer script into PATH
+cp "$SCRIPT_DIR/install_to_usb.sh" "$BUILD_DIR/usr/local/bin/install_to_usb"
+chmod +x "$BUILD_DIR/usr/local/bin/install_to_usb"
+ln -sf /usr/local/bin/install_to_usb "$BUILD_DIR/usr/local/bin/install_to_usb.sh"
+
 # 8. Create OpenRC service registration
 mkdir -p "$BUILD_DIR/etc/runlevels/default"
 mkdir -p "$BUILD_DIR/etc/runlevels/boot"
@@ -117,7 +130,7 @@ APKOVL_FILE="$OUTPUT_DIR/${HOSTNAME}.apkovl.tar.gz"
 echo "==> Packaging into ${APKOVL_FILE}..."
 (
   cd "$BUILD_DIR"
-  tar -czf "$APKOVL_FILE" etc root
+  tar -czf "$APKOVL_FILE" etc usr root
 )
 
 echo "✓ Overlay built successfully: ${APKOVL_FILE}"
