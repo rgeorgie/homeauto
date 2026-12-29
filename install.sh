@@ -269,6 +269,41 @@ EOF
   echo "==> Kodi installed; its web server is set to 127.0.0.1:${kodi_port} (agent settings in pi_agent_kodi.json)."
 }
 
+setup_wifi_network() {
+  if [ ! -t 0 ] || [ -n "${NON_INTERACTIVE:-}" ]; then
+    return 0
+  fi
+
+  echo ""
+  echo "----------------------------------------------------------"
+  echo "📶 Wi-Fi Configuration"
+  echo "----------------------------------------------------------"
+  read -r -p "Do you want to configure a Wi-Fi connection? [y/N]: " ask_wifi
+  case "$ask_wifi" in
+    [Yy]*)
+      read -r -p "Enter Wi-Fi SSID (Network Name): " wifi_ssid
+      if [ -n "$wifi_ssid" ]; then
+        read -r -s -p "Enter Wi-Fi Password: " wifi_pass
+        echo ""
+
+        if command -v nmcli >/dev/null 2>&1; then
+          echo "==> Connecting to Wi-Fi via NetworkManager..."
+          $SUDO nmcli device wifi connect "$wifi_ssid" password "$wifi_pass" 2>/dev/null || true
+        elif command -v raspi-config >/dev/null 2>&1; then
+          echo "==> Configuring Wi-Fi credentials via raspi-config..."
+          $SUDO raspi-config nonint do_wifi_ssid_passphrase "$wifi_ssid" "$wifi_pass" 2>/dev/null || true
+        elif command -v wpa_passphrase >/dev/null 2>&1; then
+          echo "==> Writing /etc/wpa_supplicant/wpa_supplicant.conf..."
+          $SUDO mkdir -p /etc/wpa_supplicant
+          wpa_passphrase "$wifi_ssid" "$wifi_pass" | $SUDO tee -a /etc/wpa_supplicant/wpa_supplicant.conf >/dev/null
+          $SUDO chmod 600 /etc/wpa_supplicant/wpa_supplicant.conf
+        fi
+        echo "✓ Wi-Fi configuration saved for SSID: ${wifi_ssid}"
+      fi
+      ;;
+  esac
+}
+
 setup_pi_agent_service() {
   # Kiosk-only Pi: small local service so the web UI can scan/pair/route the Pi's own Bluetooth speaker
   echo "==> Setting up Pi Bluetooth agent (backend/pi_agent.py)..."
@@ -613,6 +648,7 @@ run_scenario_kiosk_only() {
     setup_local_kodi
   fi
 
+  setup_wifi_network
   setup_pi_agent_service
   setup_minimal_display_session
   setup_kiosk_service "$server_url"
@@ -670,6 +706,7 @@ run_scenario_all_in_one() {
   setup_port80_permissions
   setup_python_venv
   setup_server_service
+  setup_wifi_network
   setup_minimal_display_session
   setup_kiosk_service ""
 

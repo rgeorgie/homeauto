@@ -82,6 +82,26 @@ if [ "$confirm" != "yes" ] && [ "$confirm" != "y" ]; then
   exit 0
 fi
 
+# Wi-Fi Setup Prompt
+echo ""
+echo "----------------------------------------------------------"
+echo "📶 Wi-Fi Configuration"
+echo "----------------------------------------------------------"
+read -r -p "Do you want to configure Wi-Fi on this kiosk? [y/N]: " configure_wifi
+WIFI_SSID=""
+WIFI_PASS=""
+
+case "$configure_wifi" in
+  [Yy]*)
+    echo ""
+    read -r -p "Enter Wi-Fi SSID (Network Name): " WIFI_SSID
+    if [ -n "$WIFI_SSID" ]; then
+      read -r -s -p "Enter Wi-Fi Password: " WIFI_PASS
+      echo ""
+    fi
+    ;;
+esac
+
 # 2. Install Required Partition & Filesystem Tools if missing
 echo "==> Ensuring partition and filesystem utilities are installed..."
 apk add --no-cache e2fsprogs dosfstools parted util-linux grub-efi grub-bios sfdisk >/dev/null 2>&1 || true
@@ -170,6 +190,9 @@ apk --root "$TARGET_MNT" --initdb --update-cache add \
   alsa-utils \
   alsa-lib \
   dhcpcd \
+  wpa_supplicant \
+  wireless-tools \
+  iw \
   curl \
   ca-certificates \
   jq \
@@ -186,13 +209,41 @@ EOF
 
 # 9. Configure Network & Hostname
 echo "homeauto-kiosk" > "$TARGET_MNT/etc/hostname"
-cat << 'EOF' > "$TARGET_MNT/etc/network/interfaces"
+
+if [ -n "$WIFI_SSID" ]; then
+  echo "==> Writing Wi-Fi credentials for SSID: ${WIFI_SSID}..."
+  mkdir -p "$TARGET_MNT/etc/wpa_supplicant"
+  cat << EOF > "$TARGET_MNT/etc/wpa_supplicant/wpa_supplicant.conf"
+ctrl_interface=/var/run/wpa_supplicant
+update_config=1
+
+network={
+    ssid="${WIFI_SSID}"
+    psk="${WIFI_PASS}"
+}
+EOF
+  chmod 600 "$TARGET_MNT/etc/wpa_supplicant/wpa_supplicant.conf"
+
+  cat << 'EOF' > "$TARGET_MNT/etc/network/interfaces"
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+
+auto wlan0
+iface wlan0 inet dhcp
+    wpa-conf /etc/wpa_supplicant/wpa_supplicant.conf
+EOF
+else
+  cat << 'EOF' > "$TARGET_MNT/etc/network/interfaces"
 auto lo
 iface lo inet loopback
 
 auto eth0
 iface eth0 inet dhcp
 EOF
+fi
 
 # 10. Copy Kiosk Configuration & Autostart Scripts
 cat << EOF > "$TARGET_MNT/etc/homeauto-kiosk.conf"
@@ -228,6 +279,9 @@ done
 for svc in local dbus alsa; do
   ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/default/$svc" 2>/dev/null || true
 done
+if [ -n "$WIFI_SSID" ]; then
+  ln -sf /etc/init.d/wpa_supplicant "$TARGET_MNT/etc/runlevels/boot/wpa_supplicant" 2>/dev/null || true
+fi
 
 # 11. Install GRUB Bootloader for both UEFI and Legacy BIOS
 echo "==> Installing GRUB bootloader on ${CHOSEN_DEV} (UEFI + BIOS)..."

@@ -57,6 +57,9 @@ dbus
 alsa-utils
 alsa-lib
 dhcpcd
+wpa_supplicant
+wireless-tools
+iw
 curl
 ca-certificates
 jq

@@ -83,30 +83,17 @@ HTTP_DIR="/var/www/html/alpine"
 $SUDO mkdir -p "$TFTP_DIR" "$HTTP_DIR"
 
 # 5. Fetch or Link iPXE Bootloaders (UEFI & Legacy BIOS)
-echo "==> Setting up iPXE bootloader binaries..."
-# Legacy BIOS iPXE
-if [ -f "/usr/lib/ipxe/undionly.kpxe" ]; then
-  $SUDO cp "/usr/lib/ipxe/undionly.kpxe" "$TFTP_DIR/undionly.kpxe"
-elif [ -f "/usr/share/ipxe/undionly.kpxe" ]; then
-  $SUDO cp "/usr/share/ipxe/undionly.kpxe" "$TFTP_DIR/undionly.kpxe"
-else
-  echo "Downloading undionly.kpxe..."
-  $SUDO wget -q -O "$TFTP_DIR/undionly.kpxe" "http://boot.ipxe.org/undionly.kpxe" || true
-fi
+echo "==> Setting up iPXE bootloader binaries (including Realtek drivers)..."
+
+# Download ipxe.kpxe (full driver build, avoids Realtek UNDI bugs) and undionly.kpxe
+echo "    Fetching ipxe.kpxe (native drivers)..."
+$SUDO wget -q -O "$TFTP_DIR/ipxe.kpxe" "http://boot.ipxe.org/ipxe.kpxe" || true
+$SUDO wget -q -O "$TFTP_DIR/undionly.kpxe" "http://boot.ipxe.org/undionly.kpxe" || true
+$SUDO wget -q -O "$TFTP_DIR/undionly.kkpxe" "http://boot.ipxe.org/undionly.kkpxe" || true
 
 # UEFI x86_64 iPXE
-if [ -f "/usr/lib/ipxe/ipxe.efi" ]; then
-  $SUDO cp "/usr/lib/ipxe/ipxe.efi" "$TFTP_DIR/ipxe.efi"
-elif [ -f "/usr/lib/ipxe/ipxe-x86_64.efi" ]; then
-  $SUDO cp "/usr/lib/ipxe/ipxe-x86_64.efi" "$TFTP_DIR/ipxe.efi"
-elif [ -f "/usr/share/ipxe/ipxe-x86_64.efi" ]; then
-  $SUDO cp "/usr/share/ipxe/ipxe-x86_64.efi" "$TFTP_DIR/ipxe.efi"
-elif [ -f "/usr/share/ipxe/ipxe.efi" ]; then
-  $SUDO cp "/usr/share/ipxe/ipxe.efi" "$TFTP_DIR/ipxe.efi"
-else
-  echo "Downloading ipxe.efi..."
-  $SUDO wget -q -O "$TFTP_DIR/ipxe.efi" "http://boot.ipxe.org/ipxe.efi" || true
-fi
+echo "    Fetching ipxe.efi (UEFI x86_64)..."
+$SUDO wget -q -O "$TFTP_DIR/ipxe.efi" "http://boot.ipxe.org/ipxe.efi" || true
 
 # 6. Download Alpine Linux Netboot Files (x86_64)
 ALPINE_VERSION="v3.20"
@@ -199,17 +186,22 @@ dhcp-userclass=set:ipxe,iPXE
 # Boot file selection
 # 1. If already running iPXE -> load boot.ipxe over HTTP
 dhcp-boot=tag:ipxe,http://${PXE_SERVER_IP}/alpine/boot.ipxe
+dhcp-option=tag:ipxe,67,http://${PXE_SERVER_IP}/alpine/boot.ipxe
 
 # 2. If UEFI x86_64 -> chainload ipxe.efi via TFTP
 dhcp-boot=tag:efi-x86_64,ipxe.efi,,${PXE_SERVER_IP}
 
-# 3. If Legacy BIOS -> chainload undionly.kpxe via TFTP
-dhcp-boot=tag:bios,undionly.kpxe,,${PXE_SERVER_IP}
+# 3. If Legacy BIOS -> chainload ipxe.kpxe (includes native Realtek drivers) via TFTP
+dhcp-boot=tag:bios,ipxe.kpxe,,${PXE_SERVER_IP}
 
 # Default fallback
-dhcp-boot=undionly.kpxe,,${PXE_SERVER_IP}
-pxe-service=tag:!ipxe,x86PC,"Boot HomeAuto Kiosk (BIOS)",undionly.kpxe
+dhcp-boot=ipxe.kpxe,,${PXE_SERVER_IP}
+
+# ProxyDHCP service entries
+pxe-service=tag:!ipxe,x86PC,"Boot HomeAuto Kiosk (BIOS)",ipxe.kpxe
 pxe-service=tag:!ipxe,x86-64_EFI,"Boot HomeAuto Kiosk (UEFI)",ipxe.efi
+pxe-service=tag:ipxe,x86PC,"Boot HomeAuto iPXE",http://${PXE_SERVER_IP}/alpine/boot.ipxe
+pxe-service=tag:ipxe,x86-64_EFI,"Boot HomeAuto iPXE",http://${PXE_SERVER_IP}/alpine/boot.ipxe
 EOF
     ;;
 
@@ -237,9 +229,10 @@ dhcp-userclass=set:ipxe,iPXE
 
 # Boot files
 dhcp-boot=tag:ipxe,http://${PXE_SERVER_IP}/alpine/boot.ipxe
+dhcp-option=tag:ipxe,67,http://${PXE_SERVER_IP}/alpine/boot.ipxe
 dhcp-boot=tag:efi-x86_64,ipxe.efi,,${PXE_SERVER_IP}
-dhcp-boot=tag:bios,undionly.kpxe,,${PXE_SERVER_IP}
-dhcp-boot=undionly.kpxe,,${PXE_SERVER_IP}
+dhcp-boot=tag:bios,ipxe.kpxe,,${PXE_SERVER_IP}
+dhcp-boot=ipxe.kpxe,,${PXE_SERVER_IP}
 EOF
     ;;
 

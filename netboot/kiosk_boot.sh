@@ -37,14 +37,31 @@ if echo "$CMDLINE" | grep -Eq 'homeauto_action=install_usb|install_usb=1|homeaut
   fi
 fi
 
-# 1. Unmute and initialize ALSA audio
+# 1. Connect to Wi-Fi if credentials exist
+if [ -f "/etc/wpa_supplicant/wpa_supplicant.conf" ] && [ -s "/etc/wpa_supplicant/wpa_supplicant.conf" ]; then
+  WLAN_IFACE=$(ip link 2>/dev/null | awk -F: '/^[0-9]+: wl/{print $2}' | tr -d ' ' | head -n1)
+  WLAN_IFACE="${WLAN_IFACE:-wlan0}"
+  if ip link show "$WLAN_IFACE" >/dev/null 2>&1; then
+    echo "Connecting to Wi-Fi network on ${WLAN_IFACE}..."
+    ip link set "$WLAN_IFACE" up 2>/dev/null || true
+    pkill wpa_supplicant 2>/dev/null || true
+    wpa_supplicant -B -i "$WLAN_IFACE" -c /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || true
+    if command -v udhcpc >/dev/null 2>&1; then
+      udhcpc -i "$WLAN_IFACE" -n -q -t 5 2>/dev/null || true
+    elif command -v dhcpcd >/dev/null 2>&1; then
+      dhcpcd -w "$WLAN_IFACE" 2>/dev/null || true
+    fi
+  fi
+fi
+
+# 2. Unmute and initialize ALSA audio
 if command -v amixer >/dev/null 2>&1; then
   amixer -q set Master 100% unmute 2>/dev/null || true
   amixer -q set PCM 100% unmute 2>/dev/null || true
   amixer -q set Speaker 100% unmute 2>/dev/null || true
 fi
 
-# 2. Wait for Network and HomeAuto Server to be online
+# 3. Wait for Network and HomeAuto Server to be online
 echo "Waiting for HomeAuto server at ${SERVER_URL}..."
 MAX_TRIES=60
 TRIES=0
@@ -65,7 +82,7 @@ if [ $ONLINE -eq 0 ]; then
   echo "Proceeding with kiosk launch; Chromium will retry automatically."
 fi
 
-# 3. Create X11 initialization session script
+# 4. Create X11 initialization session script
 cat << 'EOF' > /root/.xinitrc
 #!/bin/sh
 
@@ -153,6 +170,6 @@ EOF
 
 chmod +x /root/.xinitrc
 
-# 4. Start Xorg session with no cursor
+# 5. Start Xorg session with no cursor
 echo "Starting Xorg Display Server..."
 exec xinit /root/.xinitrc -- -nocursor -depth 24
