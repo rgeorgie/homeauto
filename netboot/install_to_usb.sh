@@ -199,6 +199,16 @@ case "$configure_wifi" in
     ;;
 esac
 
+# Root password (for the tty2 console login and SSH on the installed kiosk)
+echo ""
+echo "----------------------------------------------------------"
+echo "🔑 Root Password"
+echo "----------------------------------------------------------"
+ROOT_PASS=""
+while [ -z "$ROOT_PASS" ]; do
+  read -r -p "Set a root password for this kiosk (shown as you type): " ROOT_PASS
+done
+
 # 2. Install Required Partition & Filesystem Tools if missing
 echo "==> Ensuring partition and filesystem utilities are installed..."
 apk add --no-cache e2fsprogs dosfstools parted util-linux grub-efi grub-bios sfdisk >/dev/null 2>&1 || true
@@ -300,6 +310,7 @@ if ! apk --root "$TARGET_MNT" --initdb --update-cache add \
   curl \
   ca-certificates \
   jq \
+  openssh \
   tzdata
 then
   echo ""
@@ -313,6 +324,11 @@ then
   exit 1
 fi
 
+# Firmware for common thin-client hardware (Ethernet, GPUs, USB Wi-Fi). Optional: a missing package must not abort the install.
+for fw in linux-firmware-rtl_nic linux-firmware-i915 linux-firmware-amdgpu linux-firmware-radeon linux-firmware-mediatek; do
+  apk --root "$TARGET_MNT" add "$fw" || echo "⚠️  Could not install $fw (continuing)"
+done
+
 # 8. Configure fstab
 ROOT_UUID=$(blkid -s UUID -o value "${PART_ROOT}" 2>/dev/null || echo "")
 BOOT_UUID=$(blkid -s UUID -o value "${PART_BOOT}" 2>/dev/null || echo "")
@@ -324,6 +340,12 @@ EOF
 
 # 9. Configure Network & Hostname
 echo "homeauto-kiosk" > "$TARGET_MNT/etc/hostname"
+
+# Root password and SSH (root login with password allowed)
+printf 'root:%s\n' "$ROOT_PASS" | chroot "$TARGET_MNT" chpasswd -c sha512
+if [ -f "$TARGET_MNT/etc/ssh/sshd_config" ]; then
+  echo "PermitRootLogin yes" >> "$TARGET_MNT/etc/ssh/sshd_config"
+fi
 
 if [ -n "$WIFI_SSID" ]; then
   echo "==> Writing Wi-Fi credentials for SSID: ${WIFI_SSID}..."
@@ -386,14 +408,18 @@ tty2::respawn:/sbin/getty 38400 tty2
 EOF
 
 # Enable runlevel services
-for svc in udev; do
+mkdir -p "$TARGET_MNT/etc/runlevels/sysinit" "$TARGET_MNT/etc/runlevels/boot" "$TARGET_MNT/etc/runlevels/default" "$TARGET_MNT/etc/runlevels/shutdown"
+for svc in devfs dmesg udev udev-trigger; do
   ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/sysinit/$svc" 2>/dev/null || true
 done
-for svc in networking; do
+for svc in modules sysctl hostname bootmisc root localmount syslog networking; do
   ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/boot/$svc" 2>/dev/null || true
 done
-for svc in local dbus alsa; do
+for svc in local dbus alsa sshd; do
   ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/default/$svc" 2>/dev/null || true
+done
+for svc in mount-ro killprocs savecache; do
+  ln -sf "/etc/init.d/$svc" "$TARGET_MNT/etc/runlevels/shutdown/$svc" 2>/dev/null || true
 done
 if [ -n "$WIFI_SSID" ]; then
   ln -sf /etc/init.d/wpa_supplicant "$TARGET_MNT/etc/runlevels/boot/wpa_supplicant" 2>/dev/null || true
@@ -449,7 +475,7 @@ set timeout=2
 
 menuentry "HomeAuto Touchscreen Kiosk" {
     search --no-floppy --label --set=root homeauto-root
-    linux /boot/vmlinuz-lts root=LABEL=homeauto-root modules=ext4 usbdelay=5 usbcore.autosuspend=-1 quiet console=tty0
+    linux /boot/vmlinuz-lts root=LABEL=homeauto-root modules=ext4 usbdelay=5 usbcore.autosuspend=-1 net.ifnames=0 quiet console=tty0
     initrd /boot/initramfs-lts
 }
 EOF

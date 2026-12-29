@@ -157,6 +157,7 @@ while true; do
   echo "Launching Chromium Touch Kiosk pointing to ${KIOSK_URL}..."
 
   chromium-browser \
+    --no-sandbox \
     --kiosk \
     --noerrdialogs \
     --disable-infobars \
